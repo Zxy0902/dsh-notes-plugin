@@ -21,6 +21,7 @@ import { useScrollSync } from './useScrollSync';
 import { useOutline, OutlinePane } from './OutlinePane';
 import { IconSearch } from './icons';
 import { useFind } from './useFind';
+import { useUndo } from './undo';
 
 /** MarkdownText 要求的本地化标签（稳定引用，避免打断解析缓存）。 */
 const MARKDOWN_LABELS: MarkdownLabels = {
@@ -87,6 +88,31 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
   const draft = store.getSnapshot().drafts[tab.id];
   const dirty = draft !== undefined;
   const text = draft ?? loaded ?? '';
+
+  /**
+   * 撤销 / 重做（⌘Z / ⌘⇧Z）。
+   *
+   * 为什么自己记历史而不靠浏览器：textarea 是受控组件，程序化写一次 value
+   * （切标签页回来恢复草稿、撤销后写回）就会清空浏览器撤销栈 —— 症状正是
+   * 「按 ⌘Z 没反应」。原理与合并规则见 undo.ts 的头注释。
+   */
+  const undo = useUndo();
+
+  /**
+   * 挂载时以当前文本为基线；之后 text 的变化若**不是**历史自己记下的
+   * （历史内部会同步自己的 lastText），就说明文本被外部整个换掉了 ——
+   * 载入文件、恢复草稿、外部重载 —— 旧历史对不上新文本，必须作废重来，
+   * 否则 ⌘Z 会把别人写的内容「撤」回旧版本。
+   */
+  useEffect(() => {
+    undo.reset(text);
+    // 只在挂载时定基线；后续变化由下面那个 effect 处理。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    if (undo.isComposing()) return; // 组字中间态不重置（compositionEnd 会补记）
+    if (text !== undo.text) undo.reset(text);
+  }, [text, undo]);
 
   /**
    * 正文字数（不计空白）。
@@ -472,6 +498,21 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
   );
 
   /**
+   * 编辑框统一的文本入口：先记历史，再走草稿。
+   *
+   * 打字、粘贴、回格都从 textarea 的 onChange 进来；Tab 缩进与撤销/重做是
+   * 程序化改文本，各自单独调 record（见 onEditorKeyDown 与 applyUndo）。
+   */
+  const onEditText = useCallback(
+    (event: { target: HTMLTextAreaElement }) => {
+      const node = event.target;
+      undo.record(node.value, node);
+      onChange(node.value);
+    },
+    [onChange, undo],
+  );
+
+  /**
    * Tab 键：缩进 / 反缩进，而不是把焦点挪走。
    *
    * textarea 里的 Tab 默认是「跳到下一个可聚焦元素」，在面板里表现为按一下
@@ -485,25 +526,67 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
    */
   const [pendingSelection, setPendingSelection] = useState<{ start: number; end: number } | null>(null);
 
+  /**
+   * 撤销 / 重做的应用：历史吐出「新文本 + 落点」，文本走 onChange 进草稿，
+   * 落点复用 Tab 缩进的 pendingSelection 机制 —— 等 React 把新值写进 DOM
+   * 之后再设光标，否则会被旧值覆盖。
+   */
+  const applyUndo = useCallback(() => {
+    const result = undo.undo();
+    if (result === null) return;
+    onChange(result.text);
+    setPendingSelection(result.selection);
+  }, [onChange, undo]);
+
+  const applyRedo = useCallback(() => {
+    const result = undo.redo();
+    if (result === null) return;
+    onChange(result.text);
+    setPendingSelection(result.selection);
+  }, [onChange, undo]);
+
   const onEditorKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+      const node = event.currentTarget;
+      // 先喂光标：此刻 DOM 还没变，拿到的是**编辑前**的光标位置 ——
+      // 撤销步的回退落点靠它。selectionchange 监听是兜底，这里最可靠。
+      undo.noteSelection(node);
+
+      // 撤销 / 重做。必须 preventDefault：不拦的话浏览器先跑原生撤销，
+      // 把受控组件的 value 与历史记录搅在一起。组字进行中不接管 —— 此时
+      // ⌘Z 该交给输入法自己处理，插进来会把候选字状态搅乱。
+      const mod = event.metaKey || event.ctrlKey;
+      if (mod && (event.key === 'z' || event.key === 'Z') && !undo.isComposing()) {
+        event.preventDefault();
+        if (event.shiftKey) applyRedo();
+        else applyUndo();
+        return;
+      }
+      if (mod && (event.key === 'y' || event.key === 'Y') && !undo.isComposing()) {
+        event.preventDefault();
+        applyRedo();
+        return;
+      }
+
       if (event.key !== 'Tab') return;
       // ⌘/Ctrl + Tab：交回默认行为（移动焦点），当作跳出编辑框的出口。
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       // 阻止默认行为：不然后台会先跑一遍「移动焦点」，光标就跑了。
       event.preventDefault();
 
-      const node = event.currentTarget;
       const result = event.shiftKey
         ? outdent(text, node.selectionStart, node.selectionEnd)
         : indent(text, node.selectionStart, node.selectionEnd);
 
       if (result.text === text) return;
+      // 缩进也是一次编辑，一样进历史 —— 否则历史内部文本对不上，下一条
+      // 记录会把它当成「一段巨大的差异」。
+      undo.record(result.text, { start: result.start, end: result.end });
       onChange(result.text);
       // 选区要等 React 把新值写回 DOM 之后再设，否则会被旧值覆盖。
       setPendingSelection({ start: result.start, end: result.end });
     },
-    [text, onChange],
+    [text, onChange, undo, applyUndo, applyRedo],
   );
 
   // 新文本落进 textarea 之后，把选区挪到新位置。
@@ -513,7 +596,23 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
     if (node === null) return;
     node.setSelectionRange(pendingSelection.start, pendingSelection.end);
     setPendingSelection(null);
-  }, [pendingSelection, text]);
+    /**
+     * 光标不在可视区时把它带回来 —— 撤销一大段后常见（那段文本可能早已
+     * 被滚出视野）。折行模式下「行号 × 行高」不成立，不硬算，留给浏览器；
+     * 不折行时用与查找跳转同一套公式。
+     */
+    if (wrapOn) return;
+    const style = getComputedStyle(node);
+    const lineHeight = Number.parseFloat(style.lineHeight) || 21.875;
+    const padTop = Number.parseFloat(style.paddingTop) || 0;
+    const top =
+      padTop + (text.slice(0, pendingSelection.start).split('\n').length - 1) * lineHeight;
+    if (top < node.scrollTop) {
+      node.scrollTop = Math.max(0, top - lineHeight);
+    } else if (top > node.scrollTop + node.clientHeight - lineHeight * 2) {
+      node.scrollTop = top - node.clientHeight / 3;
+    }
+  }, [pendingSelection, text, wrapOn]);
 
   if (error !== null) {
     return (
@@ -706,11 +805,18 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
                    行，行号就与正文错位、颜色串到别的行上。要折行就先关掉染色。 */
                 wrap="off"
                 placeholder=""
-                onChange={(event) => onChange(event.target.value)}
+                onChange={onEditText}
                 onKeyDown={onEditorKeyDown}
                 onScroll={onPaintScroll}
-                onCompositionStart={() => setComposing(true)}
-                onCompositionEnd={() => setComposing(false)}
+                onCompositionStart={() => {
+                  setComposing(true);
+                  undo.compositionStart();
+                }}
+                onCompositionEnd={(event) => {
+                  setComposing(false);
+                  // 组字整个过程只算一步：结束时把最终文本一次记进历史。
+                  undo.compositionEnd(event.target as HTMLTextAreaElement);
+                }}
               />
               {findLayer}
             </div>
@@ -735,9 +841,19 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
                  measureWrappedHits），不会因为折行而偏位。 */
               wrap={wrapOn ? 'soft' : 'off'}
               placeholder={isMarkdownTab(tab) ? '开始写 Markdown…' : '开始写点什么…'}
-              onChange={(event) => onChange(event.target.value)}
+              onChange={onEditText}
               onKeyDown={onEditorKeyDown}
               onScroll={sync.onEditorScroll}
+              /* 组字（打中文）事件：历史要在这里跳过中间态。普通编辑框此前
+                 没挂组字事件（只有染色叠加层需要它切透明度），现在两边都挂。 */
+              onCompositionStart={() => {
+                setComposing(true);
+                undo.compositionStart();
+              }}
+              onCompositionEnd={(event) => {
+                setComposing(false);
+                undo.compositionEnd(event.target as HTMLTextAreaElement);
+              }}
             />
             {findLayer}
           </div>

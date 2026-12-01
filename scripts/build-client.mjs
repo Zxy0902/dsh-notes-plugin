@@ -32,6 +32,8 @@ const MODULES = [
   // 被下面几乎所有组件引用，必须排在最前。
   'lib/client/paths.js',
   'lib/client/icons.js',
+  // 撤销 / 重做：增量历史 + React 壳。
+  'lib/client/undo.js',
   // 编辑栏的 Tab 缩进逻辑（纯函数，无 React 依赖）。
   'lib/client/indent.js',
   // 代码染色：判定逻辑（纯函数）在前，渲染组件在后。
