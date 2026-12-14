@@ -11,6 +11,7 @@ import {
   scrollToItem,
   type OutlineItem,
 } from './Outline';
+import type { JSX } from 'react';
 
 /** `useOutline` 的返回值。 */
 export interface OutlineState {
@@ -31,7 +32,8 @@ export interface OutlineState {
  * @returns 大纲项、当前高亮下标与跳转函数。
  */
 export function useOutline(
-  previewRef: React.RefObject<HTMLDivElement>,
+  /* React 19 起 useRef<T>(null) 返回 RefObject<T | null>，声明要跟着放宽。 */
+  previewRef: React.RefObject<HTMLDivElement | null>,
   revision: unknown,
   enabled: boolean,
 ): OutlineState {

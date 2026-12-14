@@ -17,6 +17,9 @@
  *
  * 想加粗只加在**需要强调的单个图标**上（如 `IconClose`），不要改这个基准。
  */
+
+import type { JSX } from 'react';
+
 const stroke = {
   fill: 'none',
   stroke: 'currentColor',

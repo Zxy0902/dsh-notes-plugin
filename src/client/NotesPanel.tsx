@@ -20,6 +20,7 @@ import { SkillDetailPane } from './SkillPanes';
 import { SkillTreePane } from './SkillTreePane';
 import { MAX_PINNED, NotesStore, type CloseKind, type NoteTab } from './store';
 import { BREAKPOINTS, useElementWidth } from './useElementWidth';
+import type { JSX } from 'react';
 
 /** 技能目录页那个单例 tab 的固定 id（不用路径，因为它不是文件）。 */
 const SKILLS_TAB_ID = 'dsh-notes:skills';

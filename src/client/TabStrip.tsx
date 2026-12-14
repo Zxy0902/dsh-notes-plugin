@@ -9,6 +9,7 @@ import { FileTypeIcon } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { NoteTab } from './store';
 import { IconChevronDown, IconClose, IconFolder, IconPlus } from './icons';
 import { ContextMenu, type MenuItem } from './Dialogs';
+import type { JSX } from 'react';
 
 // ---------------------------------------------------------------------------
 // tab 栏

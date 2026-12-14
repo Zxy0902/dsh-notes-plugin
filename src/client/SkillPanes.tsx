@@ -9,6 +9,7 @@
  * 而左侧那一栏本来就是「文件导航」的位置。
  */
 import { MarkdownText, type MarkdownLabels } from '@deepseek-ai/dsh-client-ui-primitives';
+import type { JSX } from 'react';
 
 const MARKDOWN_LABELS: MarkdownLabels = {
   code: { copyLabel: '复制', copiedLabel: '已复制' },

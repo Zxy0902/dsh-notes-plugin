@@ -1,6 +1,6 @@
 {
   "name": "dsh-client-ui-notes",
-  "version": "0.1.29",
+  "version": "0.2.0",
   "description": "DSH 笔记插件：主面板阅读器 + 备忘录，支持 Markdown 左编右渲、代码语法染色、txt 编辑、文件树与置顶。",
   "type": "module",
   "main": "lib/index.js",
@@ -73,20 +73,23 @@
     "@deepseek-ai/schemastery": "~3.18.4"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh": ">=0.2.0-rc.1",
-    "@deepseek-ai/dsh-client-ui-primitives": "^0.2.0-rc.1",
-    "react": "^18.3.1"
+    "@deepseek-ai/dsh": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-primitives": "^0.3.0-rc.1",
+    "react": "^19.3.1"
   },
   "devDependencies": {
-    "@deepseek-ai/dsh-client-ui-primitives": "^0.2.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-primitives": "^0.3.0-rc.1",
     "@types/node": "^22.20.5",
-    "@types/react": "^18.3.1",
-    "@types/react-dom": "^18.3.1",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1",
+    "@types/react": "~19.3",
+    "@types/react-dom": "~19.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "typescript": "^5.7.2"
   },
   "scripts": {
     "prepublishOnly": "node scripts/check-package.mjs"
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.1"
   }
 }

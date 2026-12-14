@@ -239,7 +239,8 @@ export interface FindController {
   active: number;
   total: number;
   /** 输入框 ref：展开时自动聚焦并全选。 */
-  inputRef: RefObject<HTMLInputElement>;
+  /* React 19 起 useRef<T>(null) 返回 RefObject<T | null>，声明要跟着放宽。 */
+  inputRef: RefObject<HTMLInputElement | null>;
   /** 更新关键字（从第 1 处重新开始）。 */
   setQuery: (next: string) => void;
   /** 打开查找条。 */

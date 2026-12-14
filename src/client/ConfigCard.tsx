@@ -19,6 +19,7 @@
  * 版本升级换掉 settings 那一套也不会把配置页带崩。
  */
 import { useCallback, useEffect, useState } from 'react';
+import type { JSX } from 'react';
 
 /** 本插件的语言命名空间。 */
 const NS = 'notes.config';

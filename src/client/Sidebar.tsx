@@ -19,6 +19,7 @@ import { basenameOf, messageOf, splitName } from './paths';
 import type { FileVisibility, NotesStore, PinLayout } from './store';
 import { ancestorsOf, filterFiles, listAllDirectories, listAllFiles, type FileHit } from './treeOps';
 import { useElementWidth } from './useElementWidth';
+import type { JSX } from 'react';
 
 /** 与外壳保持一致的常量（只在左侧栏内部用，故就放在这里）。 */
 const MAX_PINNED = 6;

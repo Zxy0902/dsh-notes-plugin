@@ -21,7 +21,8 @@ export const BREAKPOINTS = {
 /** useElementWidth 的返回值。 */
 export interface ElementWidth {
   /** 绑定到被观察元素的 ref。 */
-  ref: React.RefObject<HTMLDivElement>;
+  /* React 19 起 useRef<T>(null) 返回 RefObject<T | null>，声明要跟着放宽。 */
+  ref: React.RefObject<HTMLDivElement | null>;
   /** 当前宽度（px）；尚未测量时为 0。 */
   width: number;
 }

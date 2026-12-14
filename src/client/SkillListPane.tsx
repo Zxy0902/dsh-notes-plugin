@@ -15,6 +15,7 @@ import { AgentFilesPane } from './AgentFilesPane';
 import type { AgentInstructionFile, NotesApi, SkillListing, SkillSummary } from './api';
 import { IconClose, IconRefresh, IconSkill } from './icons';
 import { dirnameOf, messageOf } from './paths';
+import type { JSX } from 'react';
 
 /** 技能目录页属性。 */
 export interface SkillListPaneProps {

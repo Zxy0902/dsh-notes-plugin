@@ -305,7 +305,16 @@ Host 半边注册的路由能真实读写磁盘，因此：
 
 ### DSH 版本与依赖
 
-- 目标 DSH：`>=0.2.0-rc.1`
+- 目标 DSH：`^0.3.0-rc.1`，写在 `engines.dsh` 里。
+  **`engines.dsh` 存在时它单独决定兼容性，`peerDependencies` 里的 `@deepseek-ai/dsh*`
+  范围会被忽略**，所以两边要一起维护、语义别打架。
+- **React 19**：DSH 0.2.3-alpha.2 起客户端跑 React 19，插件从模块表拿到 React 19
+  并按 `@types/react` 19.3 编译。两个必须遵守的约束：
+  - 全局 `JSX` 命名空间已移除 → 文件里写 `import type { JSX } from 'react'`；
+  - `useRef<T>(null)` 返回 `RefObject<T | null>` → 自定义 hook 的 ref 参数
+    要声明成 `RefObject<T | null>`，否则传不进去。
+  此外 React 19 移除的 API（`ReactDOM.render`、`findDOMNode`、字符串 ref、
+  旧 context、函数组件上的 `defaultProps`/`propTypes`）一律不能用。
 - **零三方运行时依赖**：客户端 bundle 实际只 `require` 三个平台基线模块
   （`react`、`react/jsx-runtime`、`@deepseek-ai/dsh-client-ui-primitives`），
   宿主侧只用 Node 内置模块。打包脚本维护一份平台模块白名单

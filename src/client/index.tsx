@@ -21,6 +21,7 @@ import {
   en as configEn,
   zh as configZh,
 } from './ConfigCard';
+import type { JSX } from 'react';
 
 /** 面板 id：同时作为 sidebar.panellist 的 id 与 main 的 key，两者必须一致。 */
 const PANEL_ID = 'notes';

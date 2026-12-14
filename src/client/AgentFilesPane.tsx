@@ -14,6 +14,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AgentInstructionFile, NotesApi } from './api';
 import { IconClose, IconPlus } from './icons';
+import type { JSX } from 'react';
 
 /** agent 指令区属性。 */
 export interface AgentFilesPaneProps {

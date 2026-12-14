@@ -9,6 +9,7 @@ import { FileTypeIcon } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { NoteTab } from './store';
 import { IconChevronDown } from './icons';
 import { messageOf } from './paths';
+import type { JSX } from 'react';
 
 // ---------------------------------------------------------------------------
 // 不可预览文件

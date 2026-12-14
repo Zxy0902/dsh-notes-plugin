@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { NotesApi } from './api';
 import { messageOf } from './paths';
 import type { NoteTab } from './store';
+import type { JSX } from 'react';
 
 // ---------------------------------------------------------------------------
 // 新建弹层

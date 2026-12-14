@@ -22,6 +22,7 @@ import { useOutline, OutlinePane } from './OutlinePane';
 import { IconSearch } from './icons';
 import { useFind } from './useFind';
 import { useUndo } from './undo';
+import type { JSX } from 'react';
 
 /** MarkdownText 要求的本地化标签（稳定引用，避免打断解析缓存）。 */
 const MARKDOWN_LABELS: MarkdownLabels = {

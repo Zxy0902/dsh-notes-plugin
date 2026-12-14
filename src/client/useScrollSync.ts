@@ -14,9 +14,10 @@ import { useCallback, useEffect, useRef } from 'react';
 /** 同步钩子的返回值。 */
 export interface ScrollSync {
   /** 绑定到编辑栏（textarea）的 ref。 */
-  editorRef: React.RefObject<HTMLTextAreaElement>;
+  /* React 19 起 useRef<T>(null) 返回 RefObject<T | null>，声明要跟着放宽。 */
+  editorRef: React.RefObject<HTMLTextAreaElement | null>;
   /** 绑定到预览栏（可滚动 div）的 ref。 */
-  previewRef: React.RefObject<HTMLDivElement>;
+  previewRef: React.RefObject<HTMLDivElement | null>;
   /** 编辑栏的 onScroll 处理。 */
   onEditorScroll: () => void;
   /** 预览栏的 onScroll 处理。 */

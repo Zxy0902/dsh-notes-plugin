@@ -13,6 +13,7 @@
 import { useMemo } from 'react';
 import { useCodeHighlighter, type HighlightSpan } from '@deepseek-ai/dsh-client-ui-primitives';
 import { colorWithFallback } from './codeColor';
+import type { JSX } from 'react';
 
 /**
  * 染色最多渲染多少行。

@@ -14,6 +14,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { FileTypeIcon } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { NotesApi, SkillTreeNode, SkillTree } from './api';
+import type { JSX } from 'react';
 
 /** 这些扩展名可以在这里点开阅读；其余交给系统的「打开方式」。 */
 const READABLE_EXT = new Set([
