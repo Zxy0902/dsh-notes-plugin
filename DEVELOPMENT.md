@@ -69,7 +69,7 @@
 | 面板顶部区域的鼠标事件被系统吞掉 | 侧栏下半部的文件树拖拽一直正常，只有最上方的置顶区拖不动 —— **越靠上越坏** | DSH 在 macOS 上把带 `data-window-drag` 的元素设为**窗口拖拽区**（`html[data-platform=darwin] [data-window-drag]{-webkit-app-region:drag}`），该区域内的鼠标事件由系统接管、页面收不到；DSH 主面板里的入口型页面（如插件管理器）靠**约 48px 顶部内边距**避开这条带子，而本插件顶部只留了 14px。**修法：面板根节点加 `data-window-drag-recall`**（DSH 自己提供的退出标记，对应 `-webkit-app-region: no-drag`），只作用于本面板，不影响 DSH 其他区域 |
 | 保存只清草稿、不推进文件基线 `loaded` | 点保存后**界面回滚成保存前的内容**（文件其实已写对），切换文件再切回才显示新内容 | 编辑器显示 `draft ?? loaded`，而 `loaded` 是**打开文件时**读到的那份；清掉草稿后显示退回旧基线。改为保存成功后先 `setLoaded(刚写入的内容)`、再 `clearDraft`，两步之间没有空档。11 条行为断言（含「改回原样再存」边界）全过 |
 | 文件树只在插件自己的增删改后刷新 | 用外部编辑器改了文件名/增删文件后，**树里一直留着旧条目**，只能切走再切回 | 增 `treeRevision` 令牌只在插件内部动作时递增。补两条外部刷新路径：窗口重新获得焦点/标签页重新可见时自动刷新（800ms 节流、隐藏页跳过），以及树头的手动刷新按钮；两者都只重列已展开目录，保留展开与滚动 |
-| 文件树是懒加载的，搜索却要全量清单 | 直接按树已加载的节点过滤，**没展开过的目录里的文件永远搜不到** | 搜索在首次聚焦时用 `listAllFiles` 广度优先遍历整棵（上限 5000，超出提示已截断），结果缓存在内存，之后每次输入只做本地过滤；`treeRevision` 变化（增删、外部改动）时缓存自动失效 |
+| 文件树是懒加载的，搜索却要全量清单；旧做法上限 5000 且逐个 HTTP 列目录 | 直接按树已加载的节点过滤，**没展开过的目录里的文件永远搜不到**；即使全量拉取，超过 5000 个文件的根也会漏掉后面的，且「只索引了前 5000 个」让用户不知道是只能查前 5000 还是暂时没扫完 | 改为**宿主侧全量文件名索引 + 客户端结果分页**（`src/searchFiles.ts` + `GET api/dsh-notes/search-files`）：宿主一次读完整个根（实测 41856 个文件的工作区约 0.3–0.7s），按相关度分页，下拉每次 30 条、滚到底自动取下一页直到全部命中；详见下方「文件名搜索」一节 |
 | 用模板字符串写 CSS 时在注释里用反引号 | 反引号提前终止模板字符串，**整个样式表语法错误**，构建出的 bundle 直接 `node --check` 失败 | CSS 注释里不要用反引号；注释一律用纯文本描述变量名 |
 | 用了不存在的主题变量 `--dsw-alias-bg-elevated` | 浏览器**静默忽略**无效的 `background` 声明 → 下拉浮层背景透明 → **树里的文字透上来和候选条目重叠**。同类问题还出现在 `bg-hover`、`border-secondary` 上（靠 `rgba(...)` 兜底勉强可见，深色主题下发灰） | 变量名必须对着 DSH 真实定义写。补了一条自动检查（tokentest）：从 app.asar 取出主题注入的变量全集，逐个核对本插件用到的每个 `--dsw-*` 是否真有定义；浮层一律加 `bg-layer-1` 不透明兜底 |
 | 浮层没抬层级 | 下拉绝对定位压在树上方，但搜索容器没给 `z-index`，树在 DOM 中靠后 → 树画在浮层之上 | `.dsh-notes__search` 加 `z-index: 5`，浮层 `z-index: 20` |
@@ -180,7 +180,7 @@
 | 置顶排版 | 「置顶」标题右侧的开关在**双栏 / 单栏**间切换：双栏省纵向空间，单栏文件名更完整 |
 | 删除文件 | 文件行右键 → 删除 → 二次确认；移入**系统回收站**可再取回。（Windows 不提供，见「兼容性」） |
 | 重命名 | 文件或文件夹右键 → 重命名 → **行内输入框**（原地改，不弹窗）：只选中主干、扩展名留着，直接打字就是改名字。回车提交、Esc 取消。改名后已打开的标签页、置顶项、草稿里的旧路径**全部自动跟着改**；目录改名时目录里的文件也算 |
-| 定位文件 | 文件行右键 → **在访达中打开**（macOS）/ **打开文件所在位置**（Windows）/ 在文件管理器中显示（Linux），由系统打开所在文件夹 |
+| 定位文件 | 文件行右键 → **在访达中显示**（macOS）/ **在文件资源管理器中显示**（Windows）/ 在文件管理器中显示（Linux），由系统打开所在文件夹并选中文件 |
 | 树内定位 | 文件树标题栏的准星按钮：**一键展开当前打开文件所在的所有文件夹并滚过去高亮**，文件夹层级再深也不用一层层点 |
 | 树批量折叠 | 标题栏的「打开所有文件夹 / 收起所有文件夹」两个按钮，一次展开或收拢整棵树（超大目录树到 500 个文件夹会提示已截断） |
 | 拖拽移动 | 拖文件到文件夹上即移动进去，也可拖回文件树空白处移回根目录；悬停 600ms 自动展开目标文件夹，可拖进多层 |
@@ -315,7 +315,8 @@ Host 半边注册的路由能真实读写磁盘，因此：
     要声明成 `RefObject<T | null>`，否则传不进去。
   此外 React 19 移除的 API（`ReactDOM.render`、`findDOMNode`、字符串 ref、
   旧 context、函数组件上的 `defaultProps`/`propTypes`）一律不能用。
-- **零三方运行时依赖**：客户端 bundle 实际只 `require` 三个平台基线模块
+- **客户端 bundle 只 `require` DSH 平台基线模块**（唯一的随包三方资源是 `vendor/mermaid.min.js`，
+  仅渲染 Mermaid 图表时懒加载，不经模块表、不联网）：客户端 bundle 实际只 `require` 三个平台基线模块
   （`react`、`react/jsx-runtime`、`@deepseek-ai/dsh-client-ui-primitives`），
   宿主侧只用 Node 内置模块。打包脚本维护一份平台模块白名单
   （`react` / `react-dom` / `@deepseek-ai/cordis` / `dsh-client-store` /
@@ -328,3 +329,146 @@ Host 半边注册的路由能真实读写磁盘，因此：
   可见性按 fiber 隔离 —— 只声明 `remote` 是读不到 `remote.session` 的，会抛
   `cannot get property "remote.session" without inject`。官方 `ui-open-in-app`
   同样如此声明。
+- **桌面文件操作的 Remote 在 DSH 0.3 换了命名空间与方法名**：`session/canOpenWorkspacePath`、
+  `session/openWorkspacePath`、`session/workspacePathApplications` →
+  `desktopFiles/canOpen`、`desktopFiles/open`、`desktopFiles/applications`（参数与结果形状不变）。
+  插件优先用 `ctx.get('remote.desktopFiles')` 取到的命名空间（`canOpenExternal` / `openExternal` /
+  `listApplications`），拿不到才回退旧 `session.*`。**`remote.desktopFiles` 不能写进 `inject`** ——
+  0.2.x 没有这个命名空间，写进去会让插件在旧版整个不加载；用 `ctx.get` 可选获取，缺失就降级。
+  漏迁移的症状是「能力探测恒为 false → 右键菜单里定位入口直接消失」，不会报错。
+
+
+### UI 规范（视觉元素统一，参照官方 ui-primitives / ui-theme 0.3）
+
+**唯一改风格的地方是 `src/client/styles.ts` 顶部的 token 层**（`.dsh-notes` / `.dsh-notes__modal` /
+`.dsh-notes__menu` / `.dsh-notes__tip` 上的 `--dsh-notes-*`）。下面各条规则不得在别处写死数值。
+
+| 维度 | 约束 |
+|---|---|
+| 颜色 | 只用 `--dsw-alias-*`：主文字 `label-primary`，次要 `label-secondary`，弱 `label-tertiary`；输入聚焦与焦点环用 `state-business-primary`（不是 `brand-primary`，后者是反色语义）；主按钮 `button-primary-fill` + `label-primary-foreground` 成对；危险 `state-error-primary` + `interactive-bg-hover-danger`；浮层表面 `bg-layer-1/2`；唯一例外是查找高亮与语法着色色板 |
+| 字阶 | 11 caption / 12 sm / 13 body / 14 lg / 16 title；行高一律像素 16/18/20/22/24；字重只有 400 与 500（不再用 600） |
+| 字体栈 | 界面 `var(--dsw-font-family)`；代码等宽 `var(--ds-font-family-code)`（不存在 `--dsh-font-mono`） |
+| 圆角 | `--dsh-radius-xs/sm/md/lg/xl/panel` = 4 / 8 / 12 / 16 / 20 / 28；输入框与按钮控件用 sm/md，浮层菜单用 lg，对话框用 panel |
+| 间距 | 只用 4 / 8 / 12 / 16 / 24 刻度；对话框左右 24，组间 8–12 |
+| 文档头 | 高度 `--dsh-notes-dochead-h: 44px`（容纳官方 36px 分段控件 + 上下 4px）；按钮/选择器 `flex-shrink: 0`，只有路径栏收缩；查找条同高覆盖，输入框 32px。**不要再写死 30px** —— 控件换官方尺寸后必溢出压正文 |
+| 描边 | 控件 0.5px：输入框 `border: 0.5px solid var(--dsw-alias-border-l4)`；按钮/浮层用 `inset box-shadow 0 0 0 .5px`，不占布局 |
+| 阴影 | 只用 `--dsw-elevation-prominent`（Modal / Menu）与 `--dsw-elevation-soft`（轻浮层）；不写自定义 px 阴影 |
+| 层级 | 内联 100；Modal 1000；Portalled 菜单 / 提示 / Toast 1100；插件面板内部浮层不高于 1100 |
+| 动效 | 时长 `--ds-transition-duration` (.2s) / `-fast` (.1s)，缓动 `--ds-ease-in-out`；`prefers-reduced-motion` 下全部动画与过渡归零（token 层统一写了一条） |
+| 焦点环 | `:focus-visible` 2px `--dsw-focus-ring-color`（回退 `state-business-primary`），offset 2；菜单行例外，用 hover 底色表示焦点 |
+| hover / disabled | 新写或改写的 hover 状态包在 `@media (hover: hover)` 里（旧的少量树行 hover 待后续顺手收敛）；disabled 统一 `opacity: .4` + `cursor: not-allowed`（开关 .5） |
+
+**组件行为约定（与官方一致）**
+
+- **对话框**：`ModalShell`（Dialogs.tsx）统一结构 = Portal 到 `document.body` → 固定遮罩 → 居中卡片
+  （`role="dialog" aria-modal="true" aria-labelledby`）。标题 16/24/500，右上关闭按钮 `aria-label="关闭"`；
+  内容与底部动作区左右内边距 24，底部右对齐、gap 8。`useModalLayer` 负责首焦点
+  （`data-modal-autofocus`，确认弹窗默认聚焦「取消」）、Tab 圈定、Esc 只关栈顶、输入法组字中不抢键、
+  关闭后焦点还给触发控件。**不要用 `autoFocus`**（它早于焦点归还逻辑）。
+- **右键菜单**：Portal 到 body，`role="menu"` / `role="menuitem"`，fixed 定位按视口收边（8px 边距）；
+  方向键循环、Home/End 首尾、Enter 原生点击、Esc / Tab / 点空白 / 滚动 / 窗口 blur 关闭，关闭时焦点归还。
+  视觉 = `--dsh-notes-menu-bg` 毛玻璃 + `--dsh-elevation-prominent`，行高 34、radius-sm、13/20。
+  文件夹下拉、标签溢出下拉、打开方式下拉共用同一套菜单表面 tokens（`.dsh-notes__foldermenu /
+  __tablist / __openwith-menu`），不再各写一套背景/阴影。
+- **提示**：`dsh-notes__notice` = 官方 Toast 规格（fixed 顶部居中 40px、z 1100、toast 专用色面、
+  12/16 padding、radius-lg、`role="status"`）；正文流里的辅助说明仍用 `__hint`。
+  悬停文件名气泡 `dsh-notes__tip` = `tooltip-bg / tooltip-label`、3/7 padding、radius-sm、13/20、z 1100。
+- **开关**：视觉由 `aria-checked` 驱动（不再另起 `--on` class 分叉），几何对齐官方 Switch（36×20，
+  圆点 16，thumb 用 `--dsw-alias-switch-thumb` / `label-primary-foreground`）。
+- **Portal 注意事项**：弹层在 `.dsh-notes` 之外，盒模型 reset 与 token 层都额外覆盖了
+  `.dsh-notes__modal` / `.dsh-notes__menu`；新增 class 时确认它们在这些选择器下也拿到 box-sizing 和 token。
+
+**踩过的坑**：新增 `src/client/*.ts(x)` 必须同时登记到 `scripts/build-client.mjs` 的 `MODULES`，
+否则 bundle 运行时报 `__mod_xxx is not defined`（本次 `useModalLayer` 就因此让侧栏「笔记」按钮整块消失）。
+
+> 以上数值与 token 名取自官方 `ui-primitives` 0.3.0-rc.1 的 `Modal/Button/Input/Menu/MenuSurface/
+> Tooltip/Toast/SearchField/Switch/SegmentedControl` 样式与 `ui-theme` 的 `base.css / gradient-shadow-text.css /
+> design-platform.css`；升级 DSH 时先对照这些文件再改 token 层。
+
+### Mermaid 图表（Markdown 预览增强）
+
+- **为什么需要自己补**：官方 `MarkdownText` 0.3 只内置了 KaTeX 数学围栏，不包含 Mermaid；
+  ` ```mermaid ` 会按普通代码块显示。
+- **做法**：`src/client/MarkdownView.tsx` 用官方 `MarkdownDelegateProvider` 的 `renderCode`
+  委托按语言分流：`mermaid → <MermaidDiagram>`；`math → FenceMathBlock`（官方 KaTeX）；
+  其余 → `FenceCodeBlock`（官方代码块，高亮 / 复制按钮 / diff 全保留）。EditorPane 的预览区与
+  SkillPanes 的技能正文都改用它；**不要自己写 Markdown 解析器**。
+- **资源**：`vendor/mermaid.min.js`（Mermaid 11.4.1 官方单文件构建，`globalThis.mermaid`）；
+  `vendor/mermaid.LICENSE` 为 MIT 许可原文；两者都在 `package.json` 的 `files` 白名单里。
+  升级版本时同步替换 vendor 文件、`MarkdownView.tsx` 的 `MERMAID_VERSION` 与许可文件。
+- **加载**：Host 新增只读路由 `GET api/dsh-notes/mermaid.js`（loopback 围栏、不可变长缓存、
+  只读包内固定文件）。客户端只有在真的遇到 mermaid 围栏时才注入一次 `<script>` 懒加载，
+  加载后挂在 `globalThis.mermaid` 上供所有图表复用；不联网、不依赖 CDN。
+- **渲染**：`securityLevel: 'strict'`（不接受点击回调/脚本，只显示 SVG）、
+  `suppressErrorRendering: true`；每次渲染用唯一 id（`useId` 过滤非法字符 + 递增序号），
+  主题变化通过 `MutationObserver` 监听 `body[data-ds-dark-theme]` 后重新渲染。
+  渲染失败显示错误信息 + 原代码源码；加载中是轻量占位。图表容器允许横向滚动，SVG 自适应宽度。
+- **懒渲染与串行队列（不要退回「挂载即全量并发」）**：Mermaid 的单张图解析、布局、
+  坐标计算都是同步的重活。此前预览一出现就把文档里全部图表同时交给它，实测 1272 行、
+  12 张图的文档正文已显示 6 秒后大纲还没出来。现在：
+  - `MermaidDiagram` 用 `IntersectionObserver`（`rootMargin: '400px 0px'`）观察占位，
+    只有接近视口才 `setArmed(true)`；一旦开始渲染就不再因滚远而卸载，避免来回抖动。
+    没触发的占位显示「图表将在滚动到此处时渲染」。
+  - 全页共享一个 FIFO 队列，同一时间只执行一个 `mermaid.render`；普通请求由
+    `requestIdleCallback({ timeout: 300 })` 启动，没有该 API 时退回 `setTimeout(16)`。
+    图与图之间重新等空闲，不要在一个微任务里连续渲染多张。
+  - 缓存键是「明暗主题 + Mermaid 源码」，最多保留 64 条（Map 插入顺序作 LRU）。
+    Mermaid 会把 render id 写进 `<svg id>`、marker/pattern id 与内部 `<style>` 选择器，
+    所以复用缓存时 `specializeMermaidSvg` 把原 id 整串替换成当前实例的 id；
+    自动生成的实例 id 是 `dsh-notes-mermaid-${过滤后的 useId}-${序号}`，保证可安全替换。
+  - 渲染失败不入缓存，下次挂载或重新触发可重试；错误仍回退源码。
+- **大纲时序**：`useOutline` 的标题提取用 `useLayoutEffect`，React 提交 DOM 后、浏览器
+  绘制前同步完成，让大纲与正文同一帧出现。之前用 `useEffect + requestAnimationFrame`
+  多等一帧，这一帧会被紧随其后的图表渲染占满，故正文已经可见而大纲迟迟不出现。
+  滚动高亮仍用 rAF 合并，配合 `ResizeObserver`。
+- **大纲跳转的布局稳定**：未渲染的图表只是矮占位，若目标上方还有这种图，直接按当前
+  坐标滚动会在图表撑开后落错位置。`ensureMermaidBefore(target)` 通过 `compareDocumentPosition`
+  找出排在目标前的已挂载图表，调用其 `force()` 插到队首并立即连续渲染，等 SVG 或错误
+  回退提交、再过两帧后才 `scrollToItem`。目标下方的图不影响目标位置，不强制。
+  因此 `OutlinePane.tsx` 引用 `MarkdownView.tsx` 的导出，打包 `MODULES` 里
+  **`lib/client/MarkdownView.js` 必须排在 `lib/client/OutlinePane.js` 前面**；
+  新增或调整模块依赖后务必检查产物中 `const __mod_MarkdownView` 的出现行号早于使用者，
+  否则运行时解构到 `undefined` 会让整个「笔记」入口消失（这次已经踩过一次）。
+- **注意**：可用性取决于官方 `MarkdownDelegateProvider` / `FenceCodeBlock` / `FenceMathBlock`
+  导出；如果未来 DSH 升级移除它们，tsc 会在编译期报错（不会静默退化）。`MarkdownView.js`
+  已登记在 `scripts/build-client.mjs` 的 `MODULES`。
+
+### 文件名搜索（宿主全量索引 + 客户端滚动分页）
+
+- **为什么不在客户端扫**：旧实现 `listAllFiles` 用浏览器逐目录请求 `/api/dsh-notes/list`，
+  每个目录一次 HTTP，凑够 `SEARCH_SCAN_LIMIT = 5000` 就停止并显示「文件太多，只索引了前
+  5000 个」。实测真实工作区有 41856 个文件、14255 个目录：旧索引下搜 `spring` 实际 645 个
+  只查到 252 个（漏 393 个），`config` 实际 2136 个只查到 111 个。**结论：确实只查了遍历顺序
+  更靠前的一部分文件，不是只显示前 5000 条结果。** 这种截断不能靠文案美化解决，必须让索引
+  覆盖整棵树。
+- **宿主导入与路由**：`src/searchFiles.ts` 是独立模块，已由 `src/index.ts` 静态导入
+  `searchFilenames` / `invalidateFilenameIndex`，会随 `tsc` 编进 `lib/searchFiles.js`，
+  `package.json.files` 的 `lib/*.js` 与打包自检的「lib 下全部顶层 js」都会自动覆盖它。
+  路由是 `GET api/dsh-notes/search-files?root=<abs>&q=<text>&offset=<n>&limit=<n>`，
+  过同一套 `guard`（仅 loopback、同源、只允许 GET），`root` 必须是已存在的目录；
+  `limit` 只接受 1..100，`offset` 必须是非负安全整数，`q` 最长 200 字符。
+- **扫描规则**：用 `readdir(..., { withFileTypes: true })` 只读文件名与类型，不 `stat` 每个
+  文件（不取大小/时间），不读内容。跳过 `.` 开头的条目与 `node_modules`（与文件树
+  `isHiddenEntry` 一致）；只收 `dirent.isFile()` 的常规文件，不跟随符号链接（`isDirectory()`
+  对链接为 false，避免成环与越界）。个别目录读不了时用 `skippedDirs` 计数，返回
+  `complete: false`，界面如实提示「已搜索 M 个文件，K 个目录无法读取，结果可能不全」；
+  不再把「没扫全」伪装成「没有匹配」。
+- **排序与分页**：只匹配文件名、不区分大小写、包含即可；完全同名优先，其次前缀，再次中间
+  包含；同分按文件名长度、完整路径字典序。`offset/limit` 切排序后的稳定列表；返回
+  `total`（全部命中数，不受页大小影响）与当前页 `files`。客户端每次只取/只渲染 30 条，
+  滚到距底 80px 内（或方向键走到已加载末尾）再取下一页；追加时按 `path` 去重，全部取完
+  显示「已显示全部 N 个匹配」，还有下一页时显示「已显示 X / N 个匹配，向下滚动加载更多」。
+- **缓存与失效**：宿主按根缓存完整索引 5 秒、最多 8 个根（Map 插入顺序作 LRU）；同根的并发
+  请求共用一次扫描（`indexBuilding`），并带代次 `indexGeneration`，防止失效前开始的扫描
+  在失效后回填旧结果。`create` / `remove` / `move` / `rename` 成功后调用
+  `invalidateFilenameIndex()`，插件内的增删改立即能搜到；纯外部改动最多 5 秒后自然刷新
+  （客户端切根、`treeRevision` 变化、重新输入也会重新请求）。缓存只存索引不含文件内容。
+- **客户端时序与失败处理**：`Sidebar.tsx` 的 `FileSearch` 输入后防抖 140ms 发首页请求；
+  `seqRef` 查询代次让旧查询的迟到响应（包括翻页响应）全部作废，不会盖掉新关键词结果。
+  `loadingMoreRef` 是同步闸门，避免滚动事件并发取同一页；加载更多失败时保留已加载结果，
+  在底部显示可点击的「加载更多失败：原因，点击重试」；首页失败显示「搜索失败：原因，点击
+  重试」，输入框失焦后重新聚焦也会重试。旧的 `listAllFiles` / `filterFiles` 已从
+  `treeOps.ts` 移除，避免日后有人又接回截断版本；`listAllDirectories`（全部展开）未受影响。
+- **实测**：见 `VERIFICATION.md` 的「文件名搜索」一节；真实界面在 `IdeaProjects` 根目录搜
+  `README`，首屏 30/38，滚动几次后追加到 38 条并显示「已显示全部 38 个匹配」；搜「照护」
+  返回 2 条且能点击打开正确的长文档。

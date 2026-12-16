@@ -4,7 +4,8 @@
  * 纯逻辑（提取 / 高亮判定 / 跳转）在 `Outline.ts`，这里只负责把它们接到
  * React 生命周期上。分开的好处是那三条规则可以脱开 DOM 环境单独测。
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useState } from 'react';
+import { ensureMermaidBefore } from './MarkdownView';
 import {
   extractOutline,
   pickActiveIndex,
@@ -43,10 +44,11 @@ export function useOutline(
   /**
    * 重新提取标题。
    *
-   * 等一帧再取：`MarkdownText` 是 memo 组件，React 提交之后 DOM 才是新的；
-   * 在 effect 里同步 query 有可能拿到上一次渲染的节点。
+   * 用 `useLayoutEffect` 在 React 提交 DOM 之后、浏览器绘制之前同步提取：
+   * 此时新标题已经在 DOM 里，不必再等一帧；而且大纲会和正文出现在同一帧，
+   * 不会被同一提交里别的异步任务（例如 Mermaid 渲染）抢先占住主线程而延后显示。
    */
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!enabled) {
       setItems([]);
       setActiveIndex(-1);
@@ -57,12 +59,10 @@ export function useOutline(
       setItems([]);
       return undefined;
     }
-    const frame = requestAnimationFrame(() => {
-      const next = extractOutline(container);
-      setItems(next);
-      setActiveIndex(pickActiveIndex(next, container));
-    });
-    return () => cancelAnimationFrame(frame);
+    const next = extractOutline(container);
+    setItems(next);
+    setActiveIndex(pickActiveIndex(next, container));
+    return undefined;
   }, [previewRef, revision, enabled]);
 
   /** 滚动时更新高亮。与分栏同步滚动共存：各挂各的监听，互不干扰。 */
@@ -94,7 +94,13 @@ export function useOutline(
 
   const jumpTo = useCallback(
     (item: OutlineItem) => {
-      scrollToItem(previewRef.current, item, true);
+      // 目标上方的 Mermaid 图可能是矮占位；先让它们渲染完并撑开真实高度，再按最新位置滚动。
+      void ensureMermaidBefore(item.element)
+        .catch(() => undefined)
+        .then(() => {
+          if (!item.element.isConnected) return;
+          scrollToItem(previewRef.current, item, true);
+        });
     },
     [previewRef],
   );

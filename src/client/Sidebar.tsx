@@ -9,7 +9,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FileTypeIcon } from '@deepseek-ai/dsh-client-ui-primitives';
-import type { DirEntry, NotesApi } from './api';
+import type { DirEntry, FileSearchHit, NotesApi } from './api';
 import {
   IconCaret, IconCheck, IconClose, IconFolder, IconLocate, IconPin,
   IconRefresh, IconSearch, IconSkill, IconUnfoldLess, IconUnfoldMore,
@@ -17,7 +17,7 @@ import {
 import { ContextMenu } from './Dialogs';
 import { basenameOf, messageOf, splitName } from './paths';
 import type { FileVisibility, NotesStore, PinLayout } from './store';
-import { ancestorsOf, filterFiles, listAllDirectories, listAllFiles, type FileHit } from './treeOps';
+import { ancestorsOf, listAllDirectories } from './treeOps';
 import { useElementWidth } from './useElementWidth';
 import type { JSX } from 'react';
 
@@ -30,8 +30,12 @@ const LOCATE_HIGHLIGHT_MS = 1600;
 const LOCATE_MAX_FRAMES = 40;
 const SLOW_LISTING_MS = 150;
 const DRAG_EXPAND_DELAY_MS = 600;
-const SEARCH_LIMIT = 30;
-const SEARCH_SCAN_LIMIT = 5000;
+/** 搜索每页条数（下拉每次只取/只渲染一页）。 */
+const SEARCH_PAGE_SIZE = 30;
+/** 输入停顿多久才发请求：避免每敲一个字都让宿主扫描。 */
+const SEARCH_DEBOUNCE_MS = 140;
+/** 列表滚到距底部多少像素内就预取下一页。 */
+const SEARCH_LOAD_MORE_DISTANCE = 80;
 
 /** 左侧栏属性。 */
 export interface SidebarProps {
@@ -98,59 +102,127 @@ interface FileSearchProps {
 /**
  * 置顶区下方的文件名搜索。
  *
- * 交互：输入即在下拉里列出**当前根目录下**文件名匹配的文件，上下键移动、回车或
- * 点击选中 —— 选中后由调用处展开树并打开阅读区。
+ * 交互：输入后在下拉里列出**当前根目录下**文件名匹配的文件，上下键移动、回车或
+ * 点击选中 —— 选中后由调用处展开树并打开阅读区。首页只显示最相关的 30 条；
+ * 列表滚到底部（或键盘在末尾继续按下）时再向宿主取下一页，直到全部命中加载完。
  *
- * 性能取舍：文件树本身是懒加载的（只列已展开的目录），搜索需要全量清单，
- * 所以在**首次聚焦时**整棵遍历一次并缓存在内存里，之后每次输入只在本地过滤，
- * 不再打宿主；`treeRevision` 变化（文件增删、外部改动）时缓存失效，下次聚焦重拉。
+ * 为什么不在客户端先拉全量清单：整个工作区可能有上万个目录、四万多个文件，逐个
+ * HTTP 列目录又慢又占内存，以前只能截前 5000 个，后面的文件根本搜不到。现在宿主
+ * 直接做全量文件名索引（按根短暂缓存），客户端只取当前页；输入有防抖与请求序号，
+ * 旧查询的迟到响应不会盖掉新结果。索引完整性由宿主返回，若真有目录读不了就如实
+ * 提示「部分目录无法读取、结果可能不全」，不再出现「只索引了前 N 个」的假截断。
  */
 function FileSearch(props: FileSearchProps): JSX.Element {
   const { api, root, treeRevision, onPick } = props;
 
   const [query, setQuery] = useState('');
-  const [files, setFiles] = useState<readonly FileHit[] | null>(null);
-  const [scanning, setScanning] = useState(false);
-  const [truncated, setTruncated] = useState(false);
+  const [hits, setHits] = useState<readonly FileSearchHit[]>([]);
+  const [total, setTotal] = useState(0);
+  const [indexed, setIndexed] = useState(0);
+  const [skippedDirs, setSkippedDirs] = useState(0);
+  const [complete, setComplete] = useState(true);
+  const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  /** 手动重试信号：失败后再次聚焦输入框时加一。 */
+  const [retryNonce, setRetryNonce] = useState(0);
   const [open, setOpen] = useState(false);
   const [cursor, setCursor] = useState(0);
 
   const boxRef = useRef<HTMLDivElement | null>(null);
-  /** 已缓存清单对应的 treeRevision；不一致就说明缓存过期了。 */
-  const cachedFor = useRef<number | null>(null);
+  /** 查询代次：每次输入/切根/树刷新都加一，旧请求据此作废。 */
+  const seqRef = useRef(0);
+  /** 异步加载更多时读取最新已加载条数（避免闭包拿到上一轮的值）。 */
+  const hitsRef = useRef<readonly FileSearchHit[]>([]);
+  hitsRef.current = hits;
+  /** 翻页请求闸门：滚动事件很密，同步置位防止同一页被并发请求多次。 */
+  const loadingMoreRef = useRef(false);
 
-  // 换了根或树变了，缓存作废。
+  // 查询、根目录或树刷新变化：作废旧请求，防抖后从第一页重新搜索。
   useEffect(() => {
-    cachedFor.current = null;
-    setFiles(null);
-  }, [root, treeRevision]);
-
-  /** 需要时把全量清单拉回来（只拉一次）。 */
-  const ensureFiles = useCallback(async (): Promise<void> => {
-    if (files !== null && cachedFor.current === treeRevision) return;
-    if (scanning) return;
-    setScanning(true);
-    try {
-      const result = await listAllFiles(api, root, SEARCH_SCAN_LIMIT);
-      setFiles(result.files);
-      setTruncated(result.truncated);
-      cachedFor.current = treeRevision;
-    } catch {
-      setFiles([]);
-    } finally {
-      setScanning(false);
-    }
-  }, [api, root, treeRevision, files, scanning]);
-
-  const hits = useMemo(
-    () => (files === null ? [] : filterFiles(files, query, SEARCH_LIMIT)),
-    [files, query],
-  );
-
-  // 命中变化后把光标拉回首行，避免停在已不存在的下标上。
-  useEffect(() => {
+    const seq = (seqRef.current += 1);
+    loadingMoreRef.current = false;
     setCursor(0);
-  }, [query]);
+    setHits([]);
+    setTotal(0);
+    setIndexed(0);
+    setSkippedDirs(0);
+    setComplete(true);
+    setError(null);
+    setLoadingMore(false);
+
+    const needle = query.trim();
+    if (needle === '') {
+      setLoading(false);
+      return undefined;
+    }
+
+    setLoading(true);
+    const timer = window.setTimeout(() => {
+      api
+        .searchFiles(root, needle, 0, SEARCH_PAGE_SIZE)
+        .then((page) => {
+          if (seqRef.current !== seq) return;
+          setHits(page.files);
+          setTotal(page.total);
+          setIndexed(page.indexed);
+          setSkippedDirs(page.skippedDirs);
+          setComplete(page.complete);
+          setError(null);
+        })
+        .catch((cause: unknown) => {
+          if (seqRef.current !== seq) return;
+          setError(messageOf(cause));
+        })
+        .finally(() => {
+          if (seqRef.current === seq) setLoading(false);
+        });
+    }, SEARCH_DEBOUNCE_MS);
+
+    return () => {
+      window.clearTimeout(timer);
+      // 卸载或下一轮查询开始：让在飞请求的 then/catch 全部失效。
+      if (seqRef.current === seq) seqRef.current += 1;
+    };
+  }, [api, root, query, treeRevision, retryNonce]);
+
+  /** 向下加载下一页（滚动到底、键盘到末尾继续按下时调用）。 */
+  const loadMore = useCallback(async (): Promise<void> => {
+    const needle = query.trim();
+    if (needle === '' || loading || loadingMoreRef.current) return;
+    const loaded = hitsRef.current;
+    if (loaded.length >= total) return;
+
+    const seq = seqRef.current;
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+    try {
+      const page = await api.searchFiles(root, needle, loaded.length, SEARCH_PAGE_SIZE);
+      if (seqRef.current !== seq) return;
+      setHits((previous) => {
+        const merged = [...previous];
+        const seen = new Set(previous.map((hit) => hit.path));
+        for (const hit of page.files) {
+          if (seen.has(hit.path)) continue;
+          seen.add(hit.path);
+          merged.push(hit);
+        }
+        return merged;
+      });
+      setTotal(page.total);
+      setIndexed(page.indexed);
+      setSkippedDirs(page.skippedDirs);
+      setComplete(page.complete);
+      setError(null);
+    } catch (cause: unknown) {
+      if (seqRef.current === seq) setError(messageOf(cause));
+    } finally {
+      if (seqRef.current === seq) {
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
+      }
+    }
+  }, [api, root, query, loading, total]);
 
   // 点外部收起下拉。
   useEffect(() => {
@@ -165,7 +237,7 @@ function FileSearch(props: FileSearchProps): JSX.Element {
 
   /** 选中一条命中。 */
   const pick = useCallback(
-    (hit: FileHit) => {
+    (hit: FileSearchHit) => {
       setOpen(false);
       setQuery('');
       onPick(hit.path);
@@ -182,10 +254,19 @@ function FileSearch(props: FileSearchProps): JSX.Element {
     if (hits.length === 0) return;
     if (event.key === 'ArrowDown') {
       event.preventDefault();
-      setCursor((n) => (n + 1) % hits.length);
+      if (cursor >= hits.length - 1) {
+        // 还有更多命中没取：先拉下一页，光标留在当前末项，下一下就能继续往下走。
+        if (hits.length < total) {
+          void loadMore();
+          return;
+        }
+        setCursor(0);
+        return;
+      }
+      setCursor(cursor + 1);
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
-      setCursor((n) => (n - 1 + hits.length) % hits.length);
+      setCursor((cursor - 1 + hits.length) % hits.length);
     } else if (event.key === 'Enter') {
       event.preventDefault();
       const hit = hits[cursor];
@@ -194,6 +275,8 @@ function FileSearch(props: FileSearchProps): JSX.Element {
   };
 
   const showList = open && query.trim() !== '';
+  const hasMore = hits.length < total;
+  const searchedAll = !loading && error === null && !hasMore;
 
   return (
     <div className="dsh-notes__search" ref={boxRef}>
@@ -208,11 +291,12 @@ function FileSearch(props: FileSearchProps): JSX.Element {
           onChange={(event) => {
             setQuery(event.target.value);
             setOpen(true);
-            void ensureFiles();
+            setRetryNonce(0);
           }}
           onFocus={() => {
             setOpen(true);
-            void ensureFiles();
+            // 之前请求失败且当前没有结果时，重新聚焦就再试一次。
+            if (error !== null && hits.length === 0 && !loading) setRetryNonce((n) => n + 1);
           }}
           onKeyDown={onKeyDown}
         />
@@ -233,11 +317,31 @@ function FileSearch(props: FileSearchProps): JSX.Element {
       </div>
 
       {showList && (
-        <div className="dsh-notes__search-list" role="listbox" aria-label="搜索结果">
-          {scanning && hits.length === 0 && (
-            <div className="dsh-notes__search-tip">读取文件清单…</div>
+        <div
+          className="dsh-notes__search-list"
+          role="listbox"
+          aria-label="搜索结果"
+          onScroll={(event) => {
+            const list = event.currentTarget;
+            if (list.scrollHeight - list.scrollTop - list.clientHeight <= SEARCH_LOAD_MORE_DISTANCE) {
+              void loadMore();
+            }
+          }}
+        >
+          {loading && hits.length === 0 && (
+            <div className="dsh-notes__search-tip">正在搜索全部文件…</div>
           )}
-          {!scanning && hits.length === 0 && (
+          {!loading && error !== null && hits.length === 0 && (
+            <button
+              type="button"
+              className="dsh-notes__search-tip dsh-notes__search-tip--error dsh-notes__search-tip--action"
+              // 点一下直接重试当前查询，不必先删字再重输。
+              onClick={() => setRetryNonce((n) => n + 1)}
+            >
+              搜索失败：{error}，点击重试
+            </button>
+          )}
+          {!loading && error === null && hits.length === 0 && (
             <div className="dsh-notes__search-tip">没有匹配的文件</div>
           )}
           {hits.map((hit, index) => (
@@ -262,9 +366,29 @@ function FileSearch(props: FileSearchProps): JSX.Element {
               {hit.dir !== '' && <span className="dsh-notes__search-dir">{hit.dir}</span>}
             </button>
           ))}
-          {truncated && (
+          {hits.length > 0 && loadingMore && (
+            <div className="dsh-notes__search-tip">正在加载更多…</div>
+          )}
+          {hits.length > 0 && !loadingMore && error !== null && (
+            <button
+              type="button"
+              className="dsh-notes__search-tip dsh-notes__search-tip--error dsh-notes__search-tip--action"
+              onClick={() => void loadMore()}
+            >
+              加载更多失败：{error}，点击重试
+            </button>
+          )}
+          {hits.length > 0 && !loadingMore && error === null && hasMore && (
             <div className="dsh-notes__search-tip">
-              文件太多，只索引了前 {SEARCH_SCAN_LIMIT} 个
+              已显示 {hits.length} / {total} 个匹配，向下滚动加载更多
+            </div>
+          )}
+          {hits.length > 0 && !loadingMore && searchedAll && total > SEARCH_PAGE_SIZE && (
+            <div className="dsh-notes__search-tip">已显示全部 {total} 个匹配</div>
+          )}
+          {!complete && !(loading && hits.length === 0) && error === null && (
+            <div className="dsh-notes__search-tip">
+              已搜索 {indexed} 个文件，{skippedDirs} 个目录无法读取，结果可能不全
             </div>
           )}
         </div>
@@ -1382,4 +1506,3 @@ function TreeNode(props: TreeNodeProps): JSX.Element | null {
     );
   }
 }
-

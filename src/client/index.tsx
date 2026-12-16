@@ -49,6 +49,11 @@ const PANEL_ORDER = 30;
  * 关于「未来版本重构会不会崩」：inject 确实是加载期硬依赖，但这是**唯一**能让
  * 功能工作的方式（实测不声明则永远读不到）。风险用运行时探测兜住：取值一律走
  * try/catch + `typeof` 判断，能力缺失只降级成一句可读提示，不影响插件其余部分。
+ *
+ * 注意：**`remote.session` 只作旧版（0.3 之前）回退**。DSH 0.3 起「交给系统程序
+ * 打开 / 在文件管理器中显示」迁到 `remote.desktopFiles`（方法名也换了，见
+ * `DesktopFilesFacade`），它**刻意不写进 inject**（0.2.x 没有这个命名空间，写进
+ * inject 会让插件在旧版整个不加载），而是在 apply 期间用 `ctx.get` 可选获取。
  */
 export const inject = ['slots', 'locale', 'remote', 'remote.session'];
 
@@ -121,9 +126,11 @@ interface RemoteApplication {
 /**
  * DSH 生成的 Remote 客户端服务的**最小面**。
  *
- * 只声明本插件真正用到的两个命名空间，且方法全部可选：这样即使未来版本改名或
+ * 只声明本插件真正用到的命名空间，且方法全部可选：这样即使未来版本改名或
  * 移除某个命名空间，也只是对应能力失效（调用处会给出可读提示），不会因类型或
- * inject 硬依赖而在加载期崩溃。
+ * inject 硬依赖而在加载期崩溃。`session` 只作 0.3 之前的旧版回退；`desktopFiles`
+ * 是 0.3 起的正式入口，在 apply 里经 `ctx.get('remote.desktopFiles')` 可选获取
+ * （见 apply 内的 `desktopFiles` 注释）。
  *
  * 注意：`remote` 服务由 `@deepseek-ai/dsh-api-gateway` 提供（`super(ctx, "remote")`），
  * `@deepseek-ai/dsh-api-remotes` 只是往它上面挂载各命名空间，两个包都要在
@@ -131,7 +138,7 @@ interface RemoteApplication {
  * 必须单独写进 inject（详见 apply 上方注释）。
  */
 interface RemoteFacade {
-  /** 会话相关：交给系统程序打开文件。 */
+  /** 会话相关：旧版（0.3 之前）把桌面文件操作放在这个命名空间里。 */
   session?: {
     canOpenWorkspacePath?(): Promise<{ ok: boolean; value?: boolean }>;
     workspacePathApplications?(request: {
@@ -143,6 +150,29 @@ interface RemoteFacade {
       application?: string;
     }): Promise<{ ok: boolean; error?: unknown }>;
   };
+  /**
+   * 桌面文件操作：DSH 0.3 起原生文件操作从 session 命名空间迁到这里，
+   * 三件事有新名字但参数与结果形状不变：
+   * `canOpenWorkspacePath → canOpen`、`workspacePathApplications → applications`、
+   * `openWorkspacePath → open`。
+   */
+  desktopFiles?: DesktopFilesFacade;
+}
+
+/** 桌面文件 Remote 的调用面。 */
+interface DesktopFilesFacade {
+  /** 这台机器的宿主能否把路径交给桌面程序 / 文件管理器。 */
+  canOpen?(): Promise<{ ok: boolean; value?: boolean }>;
+  /** 查询打开某路径的应用列表。 */
+  applications?(request: {
+    path: string;
+  }): Promise<{ ok: boolean; value?: readonly RemoteApplication[] }>;
+  /** 用默认程序打开，或定位到文件所在位置（`action: 'reveal'`）。 */
+  open?(request: {
+    path: string;
+    action?: 'reveal';
+    application?: string;
+  }): Promise<{ ok: boolean; error?: unknown }>;
 }
 
 /**
@@ -268,6 +298,23 @@ export function apply(ctx: ClientContext): void {
   } catch {
     // 服务不可用（平台没有 Remote 体系）时保持 null，由调用处给出可读提示。
     remote = null;
+  }
+
+  /**
+   * 桌面文件操作 Remote 快照（`remote.desktopFiles`）。
+   *
+   * **不写进 inject**：DSH 0.2.x 没有这个命名空间，声明 `remote.desktopFiles`
+   * 会让插件在旧版上整个不加载。改为 apply 期间用 `ctx.get` 可选获取 —— 与
+   * `remote.directoryPicker` 同一个取法。拿不到时下面的调用会回退旧的
+   * `session.*` 命名空间（或返回 false 让入口不显示），不会抛。
+   */
+  let desktopFiles: DesktopFilesFacade | null = null;
+  try {
+    desktopFiles =
+      (ctx.get?.('remote.desktopFiles') as DesktopFilesFacade | undefined) ??
+      (remote?.desktopFiles ?? null);
+  } catch {
+    desktopFiles = null;
   }
 
   /**
@@ -472,8 +519,25 @@ export function apply(ctx: ClientContext): void {
    */
   const sessionRemote = remote?.session;
 
-  /** 是否具备「交给系统程序打开」的能力。 */
+  /**
+   * 是否具备「交给系统程序打开」的能力。
+   *
+   * 优先问 `desktopFiles.canOpen`（DSH 0.3+）；读不到新命名空间才回退旧的
+   * `session.canOpenWorkspacePath`。新接口明确返回 false 才算不支持（其余按支持
+   * 处理，让真正调用给出可读错误）；调用本身抛异常时返回 false，入口不显示。
+   */
   const canOpenExternal = async (): Promise<boolean> => {
+    if (typeof desktopFiles?.canOpen === 'function') {
+      try {
+        const can = await desktopFiles.canOpen();
+        // 明确返回 false 才算不支持；其他（含 ok:false）按支持处理，
+        // 让真正调用给出可读错误。
+        if (can?.ok === true && can.value === false) return false;
+        return true;
+      } catch {
+        return false;
+      }
+    }
     if (typeof sessionRemote?.openWorkspacePath !== 'function') return false;
     try {
       if (typeof sessionRemote.canOpenWorkspacePath === 'function') {
@@ -495,6 +559,15 @@ export function apply(ctx: ClientContext): void {
   const listApplications = async (
     path: string,
   ): Promise<RemoteApplication[] | null> => {
+    if (typeof desktopFiles?.applications === 'function') {
+      try {
+        const result = await desktopFiles.applications({ path });
+        if (!result?.ok) return null;
+        return Array.isArray(result.value) ? (result.value as RemoteApplication[]) : null;
+      } catch {
+        return null;
+      }
+    }
     if (typeof sessionRemote?.workspacePathApplications !== 'function') return null;
     try {
       const result = await sessionRemote.workspacePathApplications({ path });
@@ -516,26 +589,32 @@ export function apply(ctx: ClientContext): void {
     path: string,
     options?: { application?: string; reveal?: boolean },
   ): Promise<string | null> => {
-    if (typeof sessionRemote?.openWorkspacePath !== 'function') {
-      return '当前环境不支持用系统程序打开文件';
-    }
-
     const request: { path: string; action?: 'reveal'; application?: string } = { path };
     if (options?.reveal === true) request.action = 'reveal';
     else if (options?.application !== undefined) request.application = options.application;
 
+    const failed = (): string =>
+      options?.reveal === true ? '无法显示文件位置，请重试' : '打开失败，请重试';
+
+    // DSH 0.3+：桌面文件操作在 `desktopFiles` 命名空间。
+    if (typeof desktopFiles?.open === 'function') {
+      try {
+        const result = await desktopFiles.open(request);
+        return result?.ok ? null : failed();
+      } catch {
+        return failed();
+      }
+    }
+
+    // 旧版命名空间回退（0.3 之前）。
+    if (typeof sessionRemote?.openWorkspacePath !== 'function') {
+      return '当前环境不支持用系统程序打开文件';
+    }
     try {
       const result = await sessionRemote.openWorkspacePath(request);
-      if (!result?.ok) {
-        return options?.reveal === true
-          ? '无法显示文件位置，请重试'
-          : '打开失败，请重试';
-      }
-      return null;
+      return result?.ok ? null : failed();
     } catch {
-      return options?.reveal === true
-        ? '无法显示文件位置，请重试'
-        : '打开失败，请重试';
+      return failed();
     }
   };
 

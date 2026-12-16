@@ -10,7 +10,8 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { MarkdownText, SegmentedControl, type MarkdownLabels } from '@deepseek-ai/dsh-client-ui-primitives';
+import { SegmentedControl, type MarkdownLabels } from '@deepseek-ai/dsh-client-ui-primitives';
+import { MarkdownView } from './MarkdownView';
 import { CodeColorView } from './CodeColorView';
 import { defaultViewMode, isCodeFile, languageOf } from './codeColor';
 import type { NotesApi } from './api';
@@ -864,7 +865,7 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
         {showPreview && (
           <div className="dsh-notes__pane">
             <div ref={sync.previewRef} className="dsh-notes__preview" onScroll={sync.onPreviewScroll}>
-              <MarkdownText text={text} labels={MARKDOWN_LABELS} variant="body" />
+              <MarkdownView text={text} labels={MARKDOWN_LABELS} variant="body" />
             </div>
           </div>
         )}

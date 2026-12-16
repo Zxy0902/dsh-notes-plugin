@@ -8,7 +8,8 @@
  * 技能常把正文拆进 `rules/`、`references/` 等子目录，塞进这里会把正文挤窄，
  * 而左侧那一栏本来就是「文件导航」的位置。
  */
-import { MarkdownText, type MarkdownLabels } from '@deepseek-ai/dsh-client-ui-primitives';
+import type { MarkdownLabels } from '@deepseek-ai/dsh-client-ui-primitives';
+import { MarkdownView } from './MarkdownView';
 import type { JSX } from 'react';
 
 const MARKDOWN_LABELS: MarkdownLabels = {
@@ -83,7 +84,7 @@ export function SkillDetailPane(props: SkillDetailPaneProps): JSX.Element {
         {contentError !== null && <div className="dsh-notes__sd-error">读取失败：{contentError}</div>}
         {content !== null && (
           <div className="dsh-notes__preview dsh-notes__sd-md">
-            <MarkdownText text={content} labels={MARKDOWN_LABELS} variant="body" />
+            <MarkdownView text={content} labels={MARKDOWN_LABELS} variant="body" />
           </div>
         )}
       </div>

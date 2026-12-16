@@ -200,7 +200,7 @@ export function NotesPanel({
    */
   const [canReveal, setCanReveal] = useState(false);
 
-  /** 宿主平台，用于挑选跟随平台的文案（菜单里的「在访达中打开」等）。 */
+  /** 宿主平台，用于挑选跟随平台的文案（菜单里的「在访达中显示」等）。 */
   const [platform, setPlatform] = useState<string | null>(null);
 
   // 面板自身宽度：会话栏折叠/展开、右侧栏拖拽、窗口缩放都会改变它。
@@ -914,7 +914,7 @@ export function NotesPanel({
             )}
           </div>
         </div>
-        {notice !== null && <div className="dsh-notes__hint">{notice}</div>}
+        {notice !== null && <div className="dsh-notes__notice" role="status">{notice}</div>}
       </div>
     );
   }
@@ -1070,7 +1070,7 @@ export function NotesPanel({
           </>
         )}
 
-        {notice !== null && <div className="dsh-notes__hint">{notice}</div>}
+        {notice !== null && <div className="dsh-notes__notice" role="status">{notice}</div>}
       </div>
 
       {creating && (

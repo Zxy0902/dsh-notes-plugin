@@ -11,6 +11,7 @@
 /** 路由路径（与 Host 的 ROUTES 字面量一一对应）。 */
 export const API = {
   list: 'api/dsh-notes/list',
+  searchFiles: 'api/dsh-notes/search-files',
   read: 'api/dsh-notes/read',
   write: 'api/dsh-notes/write',
   create: 'api/dsh-notes/create',
@@ -72,6 +73,29 @@ export interface FileContent {
   content: string;
   size: number;
   mtimeMs: number;
+}
+
+/** 文件名搜索的一条命中。 */
+export interface FileSearchHit {
+  /** 完整路径。 */
+  path: string;
+  /** 文件名（不含目录）。 */
+  name: string;
+  /** 相对搜索根的目录部分，用于在下拉里显示位置；根目录下的文件为空串。 */
+  dir: string;
+}
+
+/** 文件名搜索的一页结果（与宿主 `FileSearchPage` 对齐）。 */
+export interface FileSearchPage {
+  files: FileSearchHit[];
+  /** 全量命中总数，不受当前页大小限制。 */
+  total: number;
+  /** 本次索引实际读到的文件名总数。 */
+  indexed: number;
+  /** 读取失败而跳过的目录数。 */
+  skippedDirs: number;
+  /** 是否完整扫描了所有应扫描的目录。 */
+  complete: boolean;
 }
 
 /** 技能目录里的一条：子目录或文件（字段与宿主 `SkillTreeNode` 对齐）。 */
@@ -188,6 +212,21 @@ export class NotesApi {
   /** 列出目录的直接子项。 */
   list(root: string, path: string): Promise<DirListing> {
     return this.request(`${API.list}?root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}`);
+  }
+
+  /**
+   * 按文件名搜索根目录下的文件（宿主全量索引，分页返回）。
+   *
+   * @param root - 笔记根目录绝对路径。
+   * @param query - 文件名关键词（不区分大小写，包含匹配）。
+   * @param offset - 从第几条命中开始，用于滚动加载更多。
+   * @param limit - 本页条数（1..100）。
+   * @returns 当前页命中、总命中数与索引完整性信息。
+   */
+  searchFiles(root: string, query: string, offset: number, limit: number): Promise<FileSearchPage> {
+    return this.request(
+      `${API.searchFiles}?root=${encodeURIComponent(root)}&q=${encodeURIComponent(query)}&offset=${String(offset)}&limit=${String(limit)}`,
+    );
   }
 
   /** 读取一个文件。 */

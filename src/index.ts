@@ -22,6 +22,7 @@ import { isVolatile } from '@deepseek-ai/cosmokit';
 // 整个插件条目都会激活失败（连插件页的「更新」按钮一起消失，用户被锁死）。
 // 详见 agentInstructions.ts 的说明。
 import { loadAgentInstructions } from './agentInstructions.js';
+import { invalidateFilenameIndex, searchFilenames } from './searchFiles.js';
 
 /** cordis 插件名（稳定标识）。 */
 export const name = 'notes';
@@ -1544,6 +1545,8 @@ const ENTRY_ID = 'ui-notes';
 
 export const ROUTES = {
   list: '/api/dsh-notes/list',
+  /** 文件名搜索（宿主全量索引 + 分页，不受目录展开状态影响）。 */
+  searchFiles: '/api/dsh-notes/search-files',
   read: '/api/dsh-notes/read',
   write: '/api/dsh-notes/write',
   create: '/api/dsh-notes/create',
@@ -1559,6 +1562,8 @@ export const ROUTES = {
   readGlobalInstruction: '/api/dsh-notes/read-global-instruction',
   writeGlobalInstruction: '/api/dsh-notes/write-global-instruction',
   config: '/api/dsh-notes/config',
+  /** Mermaid 单文件浏览器构建（内置 vendor，离线可用）。 */
+  mermaid: '/api/dsh-notes/mermaid.js',
 } as const;
 
 /** 一条路由的形状（与 ctx.webServer.register 兼容）。 */
@@ -1586,6 +1591,26 @@ interface RouteResponse {
 /** 日志接口（宿主 logger 的最小子集）。 */
 interface Logger {
   warn(error: unknown): void;
+}
+
+/**
+ * Mermaid 浏览器构建的磁盘位置：`<包根>/vendor/mermaid.min.js`。
+ *
+ * 用 `import.meta.url` 定位，不依赖 DSH 的 cwd 或 profile 目录；
+ * 打包后的 lib/index.js 与 vendor/ 同在包内，link: 与 npm 安装两种方式都能找到。
+ */
+const MERMAID_ASSET_URL = new URL('../vendor/mermaid.min.js', import.meta.url);
+
+/** 懒加载并缓存 Mermaid 源码（~2.5MB，只在第一次打开含图表的文档时才读取）。 */
+let mermaidSource: Promise<string> | null = null;
+function loadMermaidSource(): Promise<string> {
+  if (mermaidSource === null) {
+    mermaidSource = readFile(MERMAID_ASSET_URL, 'utf8').catch((error: unknown) => {
+      mermaidSource = null;
+      throw error;
+    });
+  }
+  return mermaidSource;
 }
 
 /**
@@ -1803,6 +1828,41 @@ export function makeRoutes(
       },
     },
 
+    // ---- 文件名搜索：整棵目录一次索引，按相关度分页返回 ----
+    {
+      kind: 'exact',
+      path: ROUTES.searchFiles,
+      handler: async (req, res) => {
+        if (!guard(req, res, 'GET')) return;
+        try {
+          const rawRoot = query(req, 'root');
+          if (rawRoot === undefined) throw new HttpError(400, 'expected ?root=<abs>&q=<text>');
+          const { root } = resolveInsideRoot(rawRoot, rawRoot);
+          const info = await stat(root);
+          if (!info.isDirectory()) throw new HttpError(400, 'not a directory');
+
+          const text = query(req, 'q') ?? '';
+          if (text.length > 200) throw new HttpError(400, 'query too long');
+          const rawOffset = query(req, 'offset') ?? '0';
+          const rawLimit = query(req, 'limit') ?? '30';
+          if (!/^\d+$/.test(rawOffset) || !/^\d+$/.test(rawLimit)) {
+            throw new HttpError(400, 'offset and limit must be non-negative integers');
+          }
+          const offset = Number(rawOffset);
+          const limit = Number(rawLimit);
+          if (!Number.isSafeInteger(offset)) throw new HttpError(400, 'offset is too large');
+          if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+            throw new HttpError(400, 'limit must be between 1 and 100');
+          }
+
+          const page = await searchFilenames(root, text, offset, limit);
+          writeJson(res, 200, page);
+        } catch (error) {
+          fail(res, error);
+        }
+      },
+    },
+
     // ---- 读取文件 ----
     {
       kind: 'exact',
@@ -1932,6 +1992,7 @@ export function makeRoutes(
 
           await mkdir(rootDir, { recursive: true });
           await writeFile(target, text, { encoding: 'utf8', flag: 'wx' });
+          invalidateFilenameIndex();
 
           writeJson(res, 200, { ok: true, path: target, name: name.trim() });
         } catch (error) {
@@ -1965,6 +2026,7 @@ export function makeRoutes(
           if (!info.isFile()) throw new HttpError(400, 'not a regular file');
 
           const result = await moveToTrash(target, rootDir);
+          invalidateFilenameIndex();
           writeJson(res, 200, { ok: true, moved: result.moved, fallback: result.fallback });
         } catch (error) {
           fail(res, error);
@@ -1990,6 +2052,7 @@ export function makeRoutes(
           const { target: destDir } = resolveInsideRoot(String(to ?? ''), rootDir);
 
           const moved = await movePath(source, destDir);
+          invalidateFilenameIndex();
           writeJson(res, 200, { ok: true, from: source, to: moved });
         } catch (error) {
           fail(res, error);
@@ -2016,6 +2079,7 @@ export function makeRoutes(
           const newName = validateFileName(name);
 
           const renamed = await renamePath(source, newName);
+          invalidateFilenameIndex();
           writeJson(res, 200, { ok: true, from: source, to: renamed, name: basename(renamed) });
         } catch (error) {
           fail(res, error);
@@ -2030,7 +2094,7 @@ export function makeRoutes(
       handler: (req, res) => {
         if (!guard(req, res, 'GET')) return;
         // canDelete 让客户端据此隐藏删除入口；服务端在删除路由里另有一道校验。
-        // platform 供客户端选择跟随平台的文案（如「在访达中打开」/「打开文件所在位置」）。
+        // platform 供客户端选择跟随平台的文案（如「在访达中显示」/「在文件资源管理器中显示」）。
         writeJson(res, 200, {
           ok: true,
           plugin: 'notes',
@@ -2419,6 +2483,31 @@ export function makeRoutes(
         }
       },
     },
+
+    // ---- Mermaid 浏览器构建（只读静态资源） ----
+    //
+    // 为什么由 Host 提供而不是走 CDN：内网/离线环境也要能渲染图表；而且不依赖
+    // 第三方域名与 CSP。只读、不需要鉴权以外的任何参数，路径写死，不能借此读
+    // 任意文件。客户端只在文档里真的出现 ```mermaid 时才请求它。
+    {
+      kind: 'exact',
+      path: ROUTES.mermaid,
+      handler: async (req, res) => {
+        if (!guard(req, res, 'GET')) return;
+        try {
+          const source = await loadMermaidSource();
+          res.writeHead(200, {
+            'content-type': 'text/javascript; charset=utf-8',
+            // 版本升级时客户端 URL 带 ?v=...，所以这里可以放心长缓存。
+            'cache-control': 'public, max-age=31536000, immutable',
+            'referrer-policy': 'no-referrer',
+          });
+          res.end(source);
+        } catch (error) {
+          fail(res, error);
+        }
+      },
+    },
   ];
 }
 
@@ -2490,4 +2579,3 @@ export function apply(ctx: PluginContext, config?: Config): void {
  * 插件详情页会自动出现这些选项，无需任何额外注册。
  */
 apply.Config = ConfigSchema;
-

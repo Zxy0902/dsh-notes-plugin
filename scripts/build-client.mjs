@@ -24,6 +24,9 @@ const MODULES = [
   'lib/client/treeOps.js',
   'lib/client/useScrollSync.js',
   'lib/client/useElementWidth.js',
+  // Markdown 视图（带 Mermaid）：OutlinePane 的跳转要提前渲染图表、EditorPane 与
+  // SkillPanes 要渲染正文，三方都引用它，所以必须排在使用者之前。
+  'lib/client/MarkdownView.js',
   // 大纲：纯逻辑与 UI 拆成两个模块，都要登记 —— 漏登记就是运行时
   // `__mod_Outline is not defined`（这个坑踩过两次了）。
   'lib/client/Outline.js',
@@ -34,6 +37,8 @@ const MODULES = [
   'lib/client/icons.js',
   // 撤销 / 重做：增量历史 + React 壳。
   'lib/client/undo.js',
+  // 模态层的焦点 / Esc 归属（Dialogs 引用）：漏登记同样是运行时未定义。
+  'lib/client/useModalLayer.js',
   // 编辑栏的 Tab 缩进逻辑（纯函数，无 React 依赖）。
   'lib/client/indent.js',
   // 代码染色：判定逻辑（纯函数）在前，渲染组件在后。

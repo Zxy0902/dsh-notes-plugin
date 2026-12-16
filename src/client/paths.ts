@@ -75,16 +75,18 @@ export function splitName(name: string): { stem: string; ext: string } {
 /**
  * 「在系统文件管理器里定位到文件」这项菜单的文案。
  *
- * 各平台对这个动作的叫法不同（macOS 的访达、Windows 的资源管理器、Linux 各家
- * 文件管理器），用系统自己的说法，用户一眼就知道文件会出现在哪里。宿主没报
- * 平台时用通用说法兜底。
+ * 各平台对这个动作的叫法不同，用系统自己的说法，用户一眼就知道文件会出现在哪里：
+ * - macOS：系统菜单叫「在访达中显示」；
+ * - Windows：文件资源管理器叫「在文件资源管理器中显示」；
+ * - Linux / 其他：各家文件管理器，用通用说法「在文件管理器中显示」。
+ * 宿主没报平台时用通用说法兜底。
  *
  * @param platform - `process.platform`（`darwin`/`win32`/`linux`）或 null。
  * @returns 菜单文案。
  */
 export function revealLabelOf(platform: string | null): string {
-  if (platform === 'darwin') return '在访达中打开';
-  if (platform === 'win32') return '打开文件所在位置';
+  if (platform === 'darwin') return '在访达中显示';
+  if (platform === 'win32') return '在文件资源管理器中显示';
   return '在文件管理器中显示';
 }
 
