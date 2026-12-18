@@ -26,16 +26,13 @@
  * 渲染失败（语法错误、加载不到脚本）时显示错误提示并把原始源码展示出来，
  * 不让整个预览崩掉或变成空白。
  */
-import {
-  FenceCodeBlock,
-  FenceMathBlock,
-  MarkdownDelegateProvider,
-  MarkdownText,
-  type MarkdownDelegateFenceInfo,
-  type MarkdownLabels,
-} from '@deepseek-ai/dsh-client-ui-primitives';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { JSX, ReactNode } from 'react';
+import {
+  hostUi,
+  type MarkdownDelegateFenceInfo,
+  type MarkdownLabels,
+} from './hostUi';
 
 /** Mermaid 版本（与 vendor/mermaid.min.js 保持一致）。改版本时同时改这里与 vendor 文件。 */
 const MERMAID_VERSION = '11.4.1';
@@ -298,8 +295,9 @@ function requestMermaidSvg(
 /**
  * 重渲染目标标题上方的全部 Mermaid 图，并等它们的结果提交到 DOM。
  *
- * 大纲跳转按标题当前的文档位置滚动；未渲染的图只是矮占位，若不等它们完成，
- * 跳转后图表撑开高度会把目标标题顶到别处。目标下方的图不会影响其位置，因此不强制。
+ * 大纲跳转与阅读位置恢复都按目标当前的文档位置滚动；未渲染的图只是矮占位，
+ * 若不等它们完成，图表撑开高度会把目标顶到别处。目标下方的图不影响其位置，
+ * 因此不强制；目标自己就是未渲染的图表时也一并等它完成。
  *
  * @param target - 大纲项对应的标题元素。
  */
@@ -309,8 +307,11 @@ export async function ensureMermaidBefore(target: HTMLElement): Promise<void> {
     const anchor = handle.anchor();
     if (anchor === null) return;
     const position = anchor.compareDocumentPosition(target);
-    // DOCUMENT_POSITION_FOLLOWING：目标标题排在图表之后（即图表在目标上方）。
-    if ((position & Node.DOCUMENT_POSITION_FOLLOWING) !== 0) force.push(handle.force());
+    // DOCUMENT_POSITION_FOLLOWING：目标排在图表之后（即图表在目标上方）；
+    // 锚点自己就是图表占位时（position 为 0）也要先渲染，否则恢复的高度会失真。
+    if (anchor === target || (position & Node.DOCUMENT_POSITION_FOLLOWING) !== 0) {
+      force.push(handle.force());
+    }
   });
   if (force.length === 0) return;
   await Promise.all(force);
@@ -487,21 +488,47 @@ export interface MarkdownViewProps {
  * 所以这里只是把默认分派显式写出来，行为与官方完全一致。
  */
 export function MarkdownView({ text, labels, variant = 'body' }: MarkdownViewProps): JSX.Element {
+  const MarkdownText = hostUi.MarkdownText;
+  const MarkdownDelegateProvider = hostUi.MarkdownDelegateProvider;
+  const FenceCodeBlock = hostUi.FenceCodeBlock;
+  const FenceMathBlock = hostUi.FenceMathBlock;
+
   const renderCode = useCallback(
     (fence: MarkdownDelegateFenceInfo): ReactNode => {
       if (fence.lang === 'mermaid') return <MermaidDiagram code={fence.code} />;
-      if (fence.lang === 'math') return <FenceMathBlock code={fence.code} />;
-      return (
+      if (fence.lang === 'math' && FenceMathBlock !== undefined) {
+        return <FenceMathBlock code={fence.code} />;
+      }
+      if (FenceCodeBlock !== undefined) {
+        return (
         <FenceCodeBlock
           lang={fence.lang}
           code={fence.code}
           streaming={fence.streaming}
           labels={labels.code}
         />
+        );
+      }
+      return (
+        <pre className="dsh-notes__markdown-fallback">
+          <code>{fence.code}</code>
+        </pre>
       );
     },
-    [labels],
+    [FenceCodeBlock, FenceMathBlock, labels],
   );
+
+  /*
+   * 入口 apply 已预检过宿主 Markdown 能力；这里再兜一层，避免测试或热重载时
+   * 能力在组件挂载后才消失而直接抛异常。渲染为原始文本比白屏更容易排查。
+   */
+  if (MarkdownText === undefined || MarkdownDelegateProvider === undefined) {
+    return (
+      <pre className="dsh-notes__markdown-fallback">
+        <code>{text}</code>
+      </pre>
+    );
+  }
 
   return (
     <MarkdownDelegateProvider renderCode={renderCode}>

@@ -12,8 +12,8 @@
  * 挂哪一栏），所以这里只需要一个「返回笔记」的快捷出口。
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { FileTypeIcon } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { NotesApi, SkillTreeNode, SkillTree } from './api';
+import { FileGlyph } from './icons';
 import type { JSX } from 'react';
 
 /** 这些扩展名可以在这里点开阅读；其余交给系统的「打开方式」。 */
@@ -208,7 +208,7 @@ export function SkillTreePane(props: SkillTreePaneProps): JSX.Element {
               {isDir ? (
                 <IconFolder />
               ) : isReadable(item.node.name) ? (
-                <FileTypeIcon path={item.node.name} size={12} />
+                <FileGlyph path={item.node.name} size={12} />
               ) : (
                 <IconDoc />
               )}

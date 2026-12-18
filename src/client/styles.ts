@@ -643,6 +643,61 @@ html[data-platform='darwin'] .dsh-notes__dragband {
 }
 .dsh-notes__tabs::-webkit-scrollbar { height: 0; }
 
+/* 多行标签：只在用户把最大行数设为 2..5 时启用。
+   固定容量网格：列数 × 最大行数就是能显示的标签上限，放不下的只进溢出菜单。
+   容器不滚动、不裁切，所以「2 行」就是最多两行高度，绝不会在内部滚出第三行。 */
+.dsh-notes__tabsbar--multirow {
+  flex: 0 0 auto;
+  height: auto;
+  min-height: 38px;
+  align-items: flex-start;
+}
+.dsh-notes__tabs--multirow {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  gap: 2px;
+  overflow: visible;
+}
+.dsh-notes__tabs--multirow > .dsh-notes__tab-add {
+  margin-top: 2px;
+  margin-bottom: 0;
+}
+.dsh-notes__tabgrid {
+  flex: 1 1 0;
+  min-width: 0;
+  display: grid;
+  grid-auto-rows: 32px;
+  align-content: start;
+  justify-content: start;
+  gap: 2px;
+}
+.dsh-notes__tabgrid .dsh-notes__tab {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  height: 32px;
+  border-radius: var(--dsh-notes-radius-sm);
+}
+.dsh-notes__tabgrid .dsh-notes__tab--active {
+  background: var(--dsw-alias-interactive-bg-hover);
+  box-shadow: inset 0 0 0 var(--dsh-hairline-width, 0.5px) var(--dsw-alias-state-business-primary);
+}
+.dsh-notes__tabgrid .dsh-notes__tab--shown {
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow: inset 0 0 0 var(--dsh-hairline-width, 0.5px) var(--dsw-alias-border-l2);
+}
+.dsh-notes__tabgrid .dsh-notes__tab--active::after { display: none; }
+/* 右侧工具在任意行数下都固定在第一行，不随标签行数上下浮动。 */
+.dsh-notes__tabsbar--multirow .dsh-notes__tabsend {
+  align-items: flex-start;
+  height: 32px;
+}
+.dsh-notes__tabsbar--multirow .dsh-notes__tabsend > button {
+  margin-top: 2px;
+  margin-bottom: 0;
+}
+
 /* 右侧固定区：下拉尖头与新建按钮，始终贴在栏右端 */
 .dsh-notes__tabsend {
   flex: 0 0 auto;
@@ -685,6 +740,14 @@ html[data-platform='darwin'] .dsh-notes__dragband {
   backdrop-filter: var(--dsh-notes-menu-blur);
   --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
   box-shadow: var(--dsh-notes-elevation);
+}
+.dsh-notes__tablist-head {
+  padding: 6px 8px 4px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsh-notes-font-sm);
+  line-height: var(--dsh-notes-lh-sm);
+  font-weight: 500;
+  user-select: none;
 }
 .dsh-notes__tablist-item {
   display: flex;
@@ -754,6 +817,11 @@ html[data-platform='darwin'] .dsh-notes__dragband {
   border-radius: 2px 2px 0 0;
   background: var(--dsw-alias-brand-primary);
 }
+/* 双栏时另一栏正在显示的标签：次级标识，区别于当前聚焦标签的强高亮。 */
+.dsh-notes__tab--shown {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
 .dsh-notes__tab-ic { flex: 0 0 14px; display: grid; place-items: center; }
 .dsh-notes__tab-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -806,6 +874,15 @@ html[data-platform='darwin'] .dsh-notes__dragband {
   cursor: pointer;
 }
 .dsh-notes__tab-add:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
+.dsh-notes__tab-add:focus-visible {
+  outline: var(--dsh-notes-focus-width) solid var(--dsh-notes-focus-color);
+  outline-offset: -2px;
+}
+.dsh-notes__tab-tool--on {
+  background: var(--dsw-alias-interactive-bg-hover);
+  box-shadow: inset 0 0 0 var(--dsh-hairline-width, 0.5px) var(--dsw-alias-state-business-primary);
+  color: var(--dsw-alias-label-primary);
+}
 
 /* ---------------- 文档头 ---------------- */
 .dsh-notes__dochead {
@@ -988,52 +1065,139 @@ html[data-platform='darwin'] .dsh-notes__dragband {
   flex-direction: column;
 }
 
+/* ---------------- 左右双栏阅读 ----------------
+   两个 EditorPane 的根节点用 display:contents 拆掉自己的盒子，让子元素直接参与
+   外层网格：聚焦栏提供唯一可见的公共文档头（第1行通栏）、公共底栏（第3行通栏），
+   两栏正文并排在第2行。非聚焦栏不渲染 outline / 查找条，文档头与底栏虽保留在
+   网格中以固定行高，但用 visibility 隐藏、不接收交互，因此界面上仍只有一份
+   公共按钮；尤其当聚焦栏为空时，有文档的一侧仍撑着首尾两行，正文不会上下跳动。 */
+.dsh-notes__splitreader {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+.dsh-notes__splitreader > .dsh-notes__editorwrap { display: contents; }
+.dsh-notes__splitreader .dsh-notes__dochead { grid-column: 1 / -1; grid-row: 1; }
+.dsh-notes__splitreader .dsh-notes__body { grid-row: 2; min-width: 0; min-height: 0; }
+.dsh-notes__splitreader .dsh-notes__editorwrap--pane-0 .dsh-notes__body { grid-column: 1; }
+.dsh-notes__splitreader .dsh-notes__editorwrap--pane-1 .dsh-notes__body {
+  grid-column: 2;
+  border-left: 1px solid var(--dsw-alias-border-l1);
+}
+.dsh-notes__splitreader .dsh-notes__statusbar { grid-column: 1 / -1; grid-row: 3; }
+/* 非聚焦栏用于占位的公共栏：保留在网格流里撑住行高，但不绘制、不参与命中与无障碍树。 */
+.dsh-notes__chrome--inactive {
+  visibility: hidden;
+  pointer-events: none;
+}
+/* 聚焦栏顶部一条状态色细线；不改变高度和正文排版。 */
+.dsh-notes__splitreader .dsh-notes__editorwrap--focused .dsh-notes__body {
+  box-shadow: inset 0 2px 0 var(--dsw-alias-state-business-primary);
+}
+.dsh-notes__splitempty {
+  grid-row: 2;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--dsh-notes-gap-sm);
+  padding: 32px;
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-tertiary);
+  text-align: center;
+  cursor: pointer;
+  user-select: none;
+}
+.dsh-notes__splitempty--left { grid-column: 1; }
+.dsh-notes__splitempty--right {
+  grid-column: 2;
+  border-left: 1px solid var(--dsw-alias-border-l1);
+}
+.dsh-notes__splitempty--focused {
+  box-shadow: inset 0 2px 0 var(--dsw-alias-state-business-primary);
+}
+.dsh-notes__splitempty:focus-visible {
+  outline: var(--dsh-notes-focus-width) solid var(--dsh-notes-focus-color);
+  outline-offset: -2px;
+}
+.dsh-notes__splitempty-title {
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsh-notes-font-body);
+  line-height: var(--dsh-notes-lh-body);
+  font-weight: 500;
+}
+.dsh-notes__splitempty p {
+  margin: 0;
+  max-width: 320px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsh-notes-font-sm);
+  line-height: var(--dsh-notes-lh-sm);
+}
+
 .dsh-notes__body { flex: 1; min-height: 0; display: flex; }
 
-/* 底部状态栏：字数这类辅助信息，低调地贴在内容区下方。
-   高度故意压到 20px 以内 —— 它是「顺手看一眼」的信息，不该抢正文的空间。 */
+/* 底部状态栏：文档统计与换行快捷开关。
+   至少 36px 高，给官方 28px 小按钮（radius 8、12/18 字）留足上下呼吸位；
+   右侧多留 70px：DSH 自己在窗口右下角有一颗悬浮圆形指示器，不留白会把统计文字盖住。 */
 .dsh-notes__statusbar {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  /* 一组靠右：查找入口与字数挨着，左侧留白反而让这一条显得干净。
-     20px 的高度太局促（像提示条而非可用控件），放到 26px 后按钮更好点。 */
   justify-content: flex-end;
-  gap: 12px;
-  min-height: 26px;
-  padding: 0 14px;
+  gap: 6px;
+  box-sizing: border-box;
+  min-height: 36px;
+  padding: 4px 70px 4px 14px;
   font-size: 12px;
-  line-height: 1;
+  line-height: 18px;
   color: var(--dsw-alias-label-tertiary);
   user-select: none;
 }
-/* 状态栏里的「换行」开关。
-   刻意做得比文档头的按钮更轻：无边框、平时与状态文字同色，悬停才浮出底色。
-   它是「顺手调一下」的偏好，不该在阅读时抢注意力；开启态借用「大纲」按钮
-   的品牌色语义，一眼能看出是开着还是关着。
-   高度 18px —— 状态栏只有 26px，常规按钮（22px）在这里会显得挤。 */
-.dsh-notes__wrapbtn {
+/* 换行快捷按钮直接复用 .dsh-notes__btn 的官方规格，只调整底栏里的颜色与选中态。 */
+.dsh-notes__statuswrap {
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+}
+.dsh-notes__statuswrap[aria-pressed='true'] {
+  background: var(--dsw-alias-interactive-bg-hover);
+  box-shadow: inset 0 0 0 var(--dsh-hairline-width, 0.5px) var(--dsw-alias-state-business-primary);
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+}
+/* 文档统计按钮：平时像一段可点的次要文字，悬停/聚焦才浮出底色；
+   不直接改掉指标值，因此没有危险色。数字使用等宽数字防止跳动。 */
+.dsh-notes__statusstat {
   display: inline-flex;
   align-items: center;
-  height: 18px;
-  padding: 0 7px;
-  border: 1px solid transparent;
-  border-radius: var(--dsh-notes-radius-xs);
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--dsh-notes-radius-sm);
   background: transparent;
   color: var(--dsw-alias-label-tertiary);
   font: inherit;
-  font-size: 11px;
+  font-size: 12px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   cursor: pointer;
+  transition: background var(--dsh-notes-dur-fast) var(--dsh-notes-ease), color var(--dsh-notes-dur-fast) var(--dsh-notes-ease);
 }
-.dsh-notes__wrapbtn:hover:not(:disabled) {
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-secondary);
+@media (hover: hover) {
+  .dsh-notes__statusstat:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-secondary);
+  }
 }
-.dsh-notes__wrapbtn--on {
-  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 45%, transparent);
-  color: var(--dsw-alias-brand-primary);
+.dsh-notes__statusstat:active {
+  background: var(--dsw-alias-interactive-bg-active, var(--dsw-alias-interactive-bg-hover));
 }
-.dsh-notes__wrapbtn:disabled { opacity: .45; cursor: default; }
 
 /* 查找条：正好盖住文档头那一行。
    三种放法都试过：贴右上角显得挤在角落、居中会压住正文中间、浮在正文顶部会挡
@@ -1229,10 +1393,98 @@ html[data-platform='darwin'] .dsh-notes__dragband {
   color: var(--dsw-alias-brand-primary);
 }
 
-/* 显示方式切换器：压缩到与旁边按钮一致的高度，别把工具栏撑高 */
+/* 分段选择器：本地组件，几何与官方 SegmentedControl 一致，语义改为 radio。 */
 .dsh-notes__segmented { flex: 0 0 auto; }
-.dsh-notes__segmented button,
-.dsh-notes__segmented [role="tab"] { font-size: 12px; }
+.dsh-notes__segmentcontrol {
+  position: relative;
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 2px;
+  padding: 4px;
+  border-radius: var(--dsh-notes-radius-md);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+.dsh-notes__segmentcontrol-indicator {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: calc((100% - 8px - 2px * (var(--dsh-notes-segment-count) - 1)) / var(--dsh-notes-segment-count));
+  height: calc(100% - 8px);
+  border: 0;
+  border-radius: var(--dsh-notes-radius-sm);
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow: var(--dsh-notes-elevation-soft);
+  transform: translateX(calc(var(--dsh-notes-segment-index) * (100% + 2px)));
+  transition: transform 160ms ease;
+  pointer-events: none;
+}
+.dsh-notes__segmentcontrol-tab {
+  box-sizing: border-box;
+  position: relative;
+  z-index: 1;
+  height: 28px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: var(--dsh-notes-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: var(--dsh-notes-font-body);
+  line-height: 20px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 120ms ease;
+}
+.dsh-notes__segmentcontrol-tab[aria-checked='true'] {
+  color: var(--dsw-alias-label-primary);
+}
+@media (hover: hover) {
+  .dsh-notes__segmentcontrol-tab:hover:not(:disabled) {
+    color: var(--dsw-alias-label-primary);
+  }
+}
+.dsh-notes__segmentcontrol-tab:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+.dsh-notes__segmentcontrol-tab:focus-visible {
+  outline: var(--dsh-notes-focus-width) solid var(--dsh-notes-focus-color);
+  outline-offset: -2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dsh-notes__segmentcontrol-indicator,
+  .dsh-notes__segmentcontrol-tab {
+    transition: none;
+  }
+}
+/* 文档头空间比设置弹窗窄：沿用之前 12px 字号，与相邻的 12px 按钮一致。 */
+.dsh-notes__dochead .dsh-notes__segmentcontrol-tab { font-size: var(--dsh-notes-font-sm); }
+
+/* 本地文件类型图标：保留官方分类色，不依赖宿主图标组件。 */
+.dsh-notes__fileglyph {
+  flex: none;
+  color: var(--dsw-static-neutral-bluish-300, var(--dsw-alias-label-tertiary));
+}
+.dsh-notes__fileglyph--code,
+.dsh-notes__fileglyph--markdown,
+.dsh-notes__fileglyph--image {
+  color: var(--dsw-static-deepseek-500, var(--dsw-alias-state-business-primary));
+}
+
+/* 宿主 Markdown 能力意外缺失时的纯文本兜底；正常路径不会显示。 */
+.dsh-notes__markdown-fallback {
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  color: var(--dsw-alias-label-primary);
+  font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: var(--dsh-notes-font-sm);
+  line-height: var(--dsh-notes-lh-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 
 /* ---------------- 窄容器适配 ----------------
    面板被压窄时（窗口小 / 右侧栏被拉宽），左右分栏会让每栏只剩一两百像素、
@@ -2617,6 +2869,10 @@ body[data-ds-dark-theme] .dsh-notes__codecolor {
   gap: var(--dsh-notes-gap-sm);
   padding: 0 24px;
 }
+/* 设置弹窗沿用同一个官方 Modal，仅加宽容纳说明与分段控件。 */
+.dsh-notes__dialog--settings { width: min(560px, 100%); }
+.dsh-notes__dialog--settings .dsh-notes__dialog-body { min-height: 0; }
+.dsh-notes__dialog--settings .dsh-notes__dialog-foot { flex-wrap: wrap; }
 
 /* 新建弹层：类型选择卡片 + 名称输入 */
 .dsh-notes__kind {
@@ -2683,7 +2939,63 @@ body[data-ds-dark-theme] .dsh-notes__codecolor {
   color: var(--dsw-alias-state-error-primary);
 }
 
-/* ---- 插件页里的配置面板 ---- */
+/* ---- 统一设置弹窗里的表单（原插件页配置项并入） ---- */
+.dsh-notes__settings {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.dsh-notes__settings .dsh-notes__configintro { margin: 0; }
+/* 分组标题与卡片沿用官方设置页：13/22、500，无分隔线，靠 10px 间距成组。 */
+.dsh-notes__settings-title {
+  margin: 12px 0 -2px;
+  padding: 0;
+  border: 0;
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsh-notes-font-body);
+  line-height: var(--dsh-notes-lh-lg);
+  font-weight: 500;
+}
+.dsh-notes__settings-title:first-of-type {
+  margin-top: 0;
+}
+/* 官方设置卡片：xl 圆角、半透明分组底色、0.5px 发丝边框、左右 16px 内边距。 */
+.dsh-notes__settings-card {
+  min-width: 0;
+  padding: 0 16px;
+  border: 0.5px solid var(--dsw-alias-settings-card-stroke, var(--dsw-alias-border-l2));
+  border-radius: var(--dsh-notes-radius-xl);
+  background: var(--dsw-alias-settings-card-fill, var(--dsw-alias-bg-layer-1));
+}
+.dsh-notes__settings-card > .dsh-notes__configfield {
+  gap: 4px;
+  padding: 16px 0;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+}
+.dsh-notes__settings-card > .dsh-notes__configfield:last-child {
+  border-bottom: 0;
+}
+.dsh-notes__settings .dsh-notes__configfield-head {
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+.dsh-notes__settings .dsh-notes__configfield-head > .dsh-notes__configfield-labels {
+  flex: 1 1 240px;
+}
+.dsh-notes__settings-segments {
+  flex: 0 0 auto;
+  align-self: flex-start;
+}
+.dsh-notes__settings-segments--rows { min-width: 168px; }
+.dsh-notes__settings-error {
+  flex: 1 1 160px;
+  min-width: 0;
+  color: var(--dsw-alias-state-error-primary);
+  font-size: var(--dsh-notes-font-sm);
+  line-height: var(--dsh-notes-lh-sm);
+  overflow-wrap: anywhere;
+}
 .dsh-notes__config {
   display: flex;
   flex-direction: column;
@@ -2705,9 +3017,9 @@ body[data-ds-dark-theme] .dsh-notes__codecolor {
 .dsh-notes__configfield {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 12px 0;
-  border-bottom: 1px solid var(--dsw-alias-border-l1);
+  gap: 4px;
+  padding: 16px 0;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
 }
 .dsh-notes__configfield-head {
   display: flex;
@@ -2723,8 +3035,8 @@ body[data-ds-dark-theme] .dsh-notes__codecolor {
 }
 .dsh-notes__configfield-label {
   color: var(--dsw-alias-label-primary);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--dsh-notes-font-lg);
+  line-height: var(--dsh-notes-lh-lg);
 }
 .dsh-notes__configfield-hint {
   color: var(--dsw-alias-label-tertiary);

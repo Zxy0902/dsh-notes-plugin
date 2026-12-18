@@ -5,9 +5,8 @@
  * 不如给一个明确的去处：列可用应用、用默认程序打开、或在文件管理器里定位。
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { FileTypeIcon } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { NoteTab } from './store';
-import { IconChevronDown } from './icons';
+import { FileGlyph, IconChevronDown } from './icons';
 import { messageOf } from './paths';
 import type { JSX } from 'react';
 
@@ -155,7 +154,7 @@ export function ExternalPane(props: ExternalPaneProps): JSX.Element {
     <div className="dsh-notes__external">
       <div className="dsh-notes__external-card">
         <div className="dsh-notes__external-glyph" aria-hidden="true">
-          <FileTypeIcon path={tab.name} size={40} />
+          <FileGlyph path={tab.name} size={40} />
         </div>
         <h3 className="dsh-notes__external-title">{tab.name}</h3>
         <p className="dsh-notes__external-hint">此格式无法在阅读器中打开</p>
@@ -174,7 +173,7 @@ export function ExternalPane(props: ExternalPaneProps): JSX.Element {
                 title={primaryLabel}
               >
                 <span className="dsh-notes__openwith-icon" aria-hidden="true">
-                  <FileTypeIcon path={tab.name} size={15} />
+                  <FileGlyph path={tab.name} size={15} />
                 </span>
                 <span className="dsh-notes__openwith-label">{primaryLabel}</span>
               </button>
@@ -244,4 +243,3 @@ export function ExternalPane(props: ExternalPaneProps): JSX.Element {
     </div>
   );
 }
-

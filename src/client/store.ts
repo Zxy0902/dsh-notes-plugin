@@ -8,6 +8,9 @@
  * 同时它是「未保存草稿」的唯一持有者：编辑中的内容不落盘，切 tab 也不丢，
  * 只有 Cmd+S / 保存按钮才写回文件。
  */
+import type { ReadingPosition } from './readingPosition';
+import type { StatusMetric } from './textStats';
+export type { StatusMetric } from './textStats';
 
 /** 一个打开的 tab。 */
 export interface NoteTab {
@@ -62,12 +65,33 @@ export interface NotesState {
   tabs: NoteTab[];
   /** 当前激活的 tab id。 */
   activeTabId: string | null;
+  /**
+   * 阅读区栏数：`1` 单栏（常规），`2` 左右双栏。
+   *
+   * 双栏时 paneIds 分别是左、右栏正在显示的 tab（右栏可为空待选择）；每个
+   * tab 同一时间最多出现在一个栏位里。隐藏的已开标签仍留在 tabs 中。
+   */
+  paneCount: 1 | 2;
+  /** 左右栏位显示的 tab id；单栏时只用 paneIds[0]。 */
+  paneIds: [string | null, string | null];
+  /** 当前聚焦（高亮）的栏位下标；公共工具条与底栏作用于它。 */
+  focusedPane: 0 | 1;
+  /**
+   * 双栏时公共「编辑 / 预览」切换的作用范围：
+   * `focused` 只改聚焦栏，`both` 两栏的 Markdown 同时切换。默认只改聚焦栏。
+   */
+  splitViewScope: SplitViewScope;
   /** 置顶的文件路径（最多 6 个）。 */
   pinned: string[];
   /** 展开的目录路径集合。 */
   expanded: string[];
-  /** 每个 tab 的滚动位置。 */
-  scroll: Record<string, number>;
+  /**
+   * 每个 tab 的阅读位置。
+   *
+   * 编辑态记 scrollTop，预览态记「内容块下标 + 块内比例」；两者互不覆盖，
+   * 所以编辑/分栏/预览之间来回切、切走再切回都能回到原本看到的位置。
+   */
+  readingPositions: Record<string, ReadingPosition>;
   /** 每个 tab 的未保存草稿；键是 tab id。 */
   drafts: Record<string, string>;
   /**
@@ -106,6 +130,20 @@ export interface NotesState {
    * 行号与正文对不上，见 EditorPane）。
    */
   wordWrap: boolean;
+  /**
+   * 标签栏最多显示几行，取值 1..5，默认 1。
+   *
+   * 只是显示上限：超出的标签仍留在共享标签列表里，从溢出下拉可以点到。
+   */
+  tabMaxRows: TabMaxRows;
+  /**
+   * 多行标签折叠时的溢出下拉内容：`hidden` 只列被折叠的标签（默认），`all` 列全部标签。
+   *
+   * 单行没有折叠（靠横向滚动看全），下拉始终列出全部标签，不受此项影响。
+   */
+  tabOverflowMenu: TabOverflowMenuMode;
+  /** 底栏统计按钮当前显示哪一项；点击循环切换，默认字数。 */
+  statusMetric: StatusMetric;
   /**
    * 置顶区排版：`one` 单栏（每项一行，文件名完整可读）或 `two` 双栏（省空间）。
    * 默认 `two`（与历史行为一致）。
@@ -153,6 +191,26 @@ export type MdViewMode = 'split' | 'edit' | 'preview';
 /** 置顶区排版。 */
 export type PinLayout = 'one' | 'two';
 
+/** 标签栏最多显示的行数。 */
+export type TabMaxRows = 1 | 2 | 3 | 4 | 5;
+
+/** 多行折叠时标签溢出下拉的内容模式。 */
+export type TabOverflowMenuMode = 'hidden' | 'all';
+
+/** 双栏时公共显示方式按钮作用的范围。 */
+export type SplitViewScope = 'focused' | 'both';
+
+/** 设置弹窗一次保存的界面偏好。 */
+export interface ReadingPreferences {
+  wordWrap: boolean;
+  mdViewMode: MdViewMode;
+  outlineOpen: boolean;
+  tabMaxRows: TabMaxRows;
+  tabOverflowMenu: TabOverflowMenuMode;
+  splitViewScope: SplitViewScope;
+  statusMetric: StatusMetric;
+}
+
 /**
  * 关闭方式：单个 / 其他 / 右侧 / 全部。
  *
@@ -171,14 +229,21 @@ function emptyState(): NotesState {
     recentRoots: [],
     tabs: [],
     activeTabId: null,
+    paneCount: 1,
+    paneIds: [null, null],
+    focusedPane: 0,
+    splitViewScope: 'focused',
     pinned: [],
     expanded: [],
-    scroll: {},
+    readingPositions: {},
     drafts: {},
     fileVisibility: 'editable',
     mdViewMode: 'split',
     outlineOpen: true,
     wordWrap: true,
+    tabMaxRows: 1,
+    tabOverflowMenu: 'hidden',
+    statusMetric: 'chars',
     codeColor: false,
     pinLayout: 'two',
     agentFiles: [],
@@ -191,6 +256,7 @@ function reviveState(raw: unknown): NotesState {
   const base = emptyState();
   if (typeof raw !== 'object' || raw === null) return base;
   const input = raw as Partial<NotesState>;
+  const savedRoot = typeof input.root === 'string' && input.root !== '' ? input.root : null;
 
   const tabs: NoteTab[] = [];
   if (Array.isArray(input.tabs)) {
@@ -204,19 +270,58 @@ function reviveState(raw: unknown): NotesState {
       if (tab.kind === 'external' && path === null) continue;
       // global tab 同理：没有路径就没法用白名单通道读写。
       if (tab.kind === 'global' && path === null) continue;
-      tabs.push({ id: tab.id, name: tab.name, path, kind: tab.kind });
+      // root 必须一起恢复：它记录文件属于哪个笔记根。漏掉它的话，重启时当前根
+      // 一旦是另一个文件夹，旧根里的标签全部会被宿主 403 拒绝（path is outside…）。
+      const root = typeof tab.root === 'string' && tab.root !== '' ? tab.root : undefined;
+      tabs.push({ id: tab.id, name: tab.name, path, kind: tab.kind, ...(root === undefined ? {} : { root }) });
     }
   }
 
   const ids = new Set(tabs.map((tab) => tab.id));
-  const activeTabId =
+  const legacyActive =
     typeof input.activeTabId === 'string' && ids.has(input.activeTabId) ? input.activeTabId : (tabs[0]?.id ?? null);
+  const rawPaneIds = Array.isArray(input.paneIds) ? input.paneIds : null;
+  const paneIds: [string | null, string | null] = [null, null];
+  if (rawPaneIds !== null) {
+    for (const index of [0, 1] as const) {
+      const candidate = rawPaneIds[index];
+      if (typeof candidate === 'string' && ids.has(candidate) && !paneIds.includes(candidate)) {
+        paneIds[index] = candidate;
+      }
+    }
+  }
+  if (rawPaneIds === null || (paneIds[0] === null && paneIds[1] === null && legacyActive !== null)) {
+    // 旧版本没有双栏字段：当前激活的标签落在左栏，单栏。
+    paneIds[0] = legacyActive;
+    paneIds[1] = null;
+  }
+  let paneCount: 1 | 2 =
+    rawPaneIds !== null && input.paneCount === 2 && (paneIds[0] !== null || paneIds[1] !== null)
+      ? 2
+      : 1;
+  if (paneCount === 1) paneIds[1] = null;
+  const focusedPane: 0 | 1 = paneCount === 2 && input.focusedPane === 1 ? 1 : 0;
+  const activeTabId = paneIds[focusedPane];
 
   const recentRoots = Array.isArray(input.recentRoots)
     ? input.recentRoots
         .filter((item): item is string => typeof item === 'string' && item !== '')
         .slice(0, MAX_RECENT_ROOTS)
     : [];
+  // 旧版读回时漏存过 tab.root；用当前根与历史根按最长路径前缀补回归属。
+  // 只补落在已知笔记根里的路径，找不到的维持无根（仍可按当前根读取）。
+  const rootCandidates = [savedRoot, ...recentRoots].filter((item): item is string => item !== null && item !== '');
+  for (const tab of tabs) {
+    if (tab.root !== undefined || tab.path === null) continue;
+    let best: string | null = null;
+    for (const candidate of rootCandidates) {
+      const slash = candidate.endsWith('/') || candidate.endsWith('\\') ? candidate : candidate + '/';
+      const backslash = candidate.endsWith('/') || candidate.endsWith('\\') ? candidate : candidate + '\\';
+      const inside = tab.path === candidate || tab.path.startsWith(slash) || tab.path.startsWith(backslash);
+      if (inside && (best === null || candidate.length > best.length)) best = candidate;
+    }
+    if (best !== null) tab.root = best;
+  }
 
   const pinned = Array.isArray(input.pinned)
     ? input.pinned.filter((p): p is string => typeof p === 'string').slice(0, MAX_PINNED)
@@ -226,10 +331,48 @@ function reviveState(raw: unknown): NotesState {
     ? input.expanded.filter((p): p is string => typeof p === 'string')
     : [];
 
-  const scroll: Record<string, number> = {};
-  if (typeof input.scroll === 'object' && input.scroll !== null) {
-    for (const [key, value] of Object.entries(input.scroll)) {
-      if (typeof value === 'number' && Number.isFinite(value)) scroll[key] = value;
+  const readingPositions: Record<string, ReadingPosition> = {};
+  // 旧版本只记了编辑框一个数字（字段名 scroll）；读回来迁移为新的分栏位置结构。
+  const legacyScroll = (input as unknown as { scroll?: unknown }).scroll;
+  if (typeof legacyScroll === 'object' && legacyScroll !== null) {
+    for (const [key, value] of Object.entries(legacyScroll)) {
+      if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+        readingPositions[key] = { editorTop: value };
+      }
+    }
+  }
+  if (typeof input.readingPositions === 'object' && input.readingPositions !== null) {
+    for (const [key, raw] of Object.entries(input.readingPositions)) {
+      if (typeof raw !== 'object' || raw === null) continue;
+      const item = raw as Partial<ReadingPosition>;
+      const position: ReadingPosition = {};
+      if (typeof item.editorTop === 'number' && Number.isFinite(item.editorTop) && item.editorTop >= 0) {
+        position.editorTop = item.editorTop;
+      }
+      if (typeof item.preview === 'object' && item.preview !== null) {
+        const block = item.preview.block;
+        const ratio = item.preview.ratio;
+        const top = item.preview.top;
+        if (
+          typeof block === 'number' &&
+          Number.isFinite(block) &&
+          block >= 0 &&
+          typeof ratio === 'number' &&
+          Number.isFinite(ratio) &&
+          typeof top === 'number' &&
+          Number.isFinite(top) &&
+          top >= 0
+        ) {
+          position.preview = {
+            block: Math.floor(block),
+            ratio: Math.min(1, Math.max(0, ratio)),
+            top,
+          };
+        }
+      }
+      if (position.editorTop !== undefined || position.preview !== undefined) {
+        readingPositions[key] = position;
+      }
     }
   }
 
@@ -241,13 +384,16 @@ function reviveState(raw: unknown): NotesState {
   }
 
   return {
-    root: typeof input.root === 'string' ? input.root : null,
+    root: savedRoot,
     recentRoots,
     tabs,
     activeTabId,
+    paneCount,
+    paneIds,
+    focusedPane,
     pinned,
     expanded,
-    scroll,
+    readingPositions,
     drafts,
     // 旧版本数据没有这个字段，回落到默认值，不影响已有用户的记忆。
     fileVisibility: input.fileVisibility === 'all' ? 'all' : 'editable',
@@ -258,6 +404,20 @@ function reviveState(raw: unknown): NotesState {
     outlineOpen: input.outlineOpen !== false,
     // 旧数据没有这个字段：默认折行（不折行的长行会向右顶出去，见字段说明）。
     wordWrap: input.wordWrap !== false,
+    // 旧数据没有这个字段：默认单行标签，与历史行为一致。
+    tabMaxRows:
+      input.tabMaxRows === 2 ||
+      input.tabMaxRows === 3 ||
+      input.tabMaxRows === 4 ||
+      input.tabMaxRows === 5
+        ? input.tabMaxRows
+        : 1,
+    // 旧数据没有这个字段：多行溢出箭头默认只列被折叠的标签；单行仍列全部。
+    tabOverflowMenu: input.tabOverflowMenu === 'all' ? 'all' : 'hidden',
+    splitViewScope: input.splitViewScope === 'both' ? 'both' : 'focused',
+    // 旧数据没有这个字段：默认展示字数；不合法的值回落到字数。
+    statusMetric:
+      input.statusMetric === 'lines' || input.statusMetric === 'bytes' ? input.statusMetric : 'chars',
     // 旧数据没有这个字段：默认关（见字段说明）。
     codeColor: input.codeColor === true,
     pinLayout: input.pinLayout === 'one' ? 'one' : 'two',
@@ -409,7 +569,7 @@ export class NotesStore {
       : this.state.recentRoots;
     // 去重（同一个目录可能出现在不同位置）。
     const unique = [...new Set(recentRoots)].slice(0, MAX_RECENT_ROOTS);
-    this.commit({ ...this.state, root, recentRoots: unique, expanded: [], scroll: {} }, true);
+    this.commit({ ...this.state, root, recentRoots: unique, expanded: [], readingPositions: {} }, true);
   }
 
   /**
@@ -479,6 +639,87 @@ export class NotesStore {
   }
 
   /**
+   * 设置标签栏最多显示的行数（1..5）。显式偏好，立即落盘。
+   *
+   * 超过上限的标签不会被丢弃，而是留在标签列表里、从溢出下拉进入。
+   */
+  setTabMaxRows(rows: TabMaxRows): void {
+    if (this.state.tabMaxRows === rows) return;
+    this.commit({ ...this.state, tabMaxRows: rows }, true);
+  }
+
+  /**
+   * 切换底栏统计指标（字数 → 行数 → 字节数 → 字数）。
+   *
+   * 这是可记忆的显式偏好，立即落盘；刷新或切换标签后保留上次选择。
+   */
+  setStatusMetric(metric: StatusMetric): void {
+    if (this.state.statusMetric === metric) return;
+    this.commit({ ...this.state, statusMetric: metric }, true);
+  }
+
+  /**
+   * 设置多行折叠时溢出菜单列隐藏标签还是全部标签；立即落盘。
+   *
+   * @param mode - `hidden` 仅折叠标签（默认）或 `all` 全部标签。
+   */
+  setTabOverflowMenu(mode: TabOverflowMenuMode): void {
+    if (this.state.tabOverflowMenu === mode) return;
+    this.commit({ ...this.state, tabOverflowMenu: mode }, true);
+  }
+
+  /**
+   * 双栏时公共编辑/预览按钮作用范围：只改聚焦栏，或两栏同步。
+   *
+   * @param scope - `focused`（默认）或 `both`。
+   */
+  setSplitViewScope(scope: SplitViewScope): void {
+    if (this.state.splitViewScope === scope) return;
+    this.commit({ ...this.state, splitViewScope: scope }, true);
+  }
+
+  /**
+   * 设置弹窗一次保存全部阅读界面偏好：只提交一次、只通知一次。
+   *
+   * @param next - 设置弹窗保存后的界面偏好。
+   */
+  setReadingPreferences(next: ReadingPreferences): void {
+    const {
+      wordWrap,
+      mdViewMode,
+      outlineOpen,
+      tabMaxRows,
+      tabOverflowMenu,
+      splitViewScope,
+      statusMetric,
+    } = next;
+    if (
+      this.state.wordWrap === wordWrap &&
+      this.state.mdViewMode === mdViewMode &&
+      this.state.outlineOpen === outlineOpen &&
+      this.state.tabMaxRows === tabMaxRows &&
+      this.state.tabOverflowMenu === tabOverflowMenu &&
+      this.state.splitViewScope === splitViewScope &&
+      this.state.statusMetric === statusMetric
+    ) {
+      return;
+    }
+    this.commit(
+      {
+        ...this.state,
+        wordWrap,
+        mdViewMode,
+        outlineOpen,
+        tabMaxRows,
+        tabOverflowMenu,
+        splitViewScope,
+        statusMetric,
+      },
+      true,
+    );
+  }
+
+  /**
    * 切换置顶区排版：单栏（每项一行，看得全）或双栏（省纵向空间）。
    *
    * 立即落盘：显式偏好，下次打开应当保持。旧版本数据没有这个字段，
@@ -532,10 +773,119 @@ export class NotesStore {
   openTab(tab: NoteTab): void {
     const existing = this.state.tabs.find((item) => item.id === tab.id);
     if (existing !== undefined) {
-      this.commit({ ...this.state, activeTabId: existing.id }, true);
+      this.activateTab(existing.id);
       return;
     }
-    this.commit({ ...this.state, tabs: [...this.state.tabs, tab], activeTabId: tab.id }, true);
+    const placement = this.placementFor(tab.id, tab.kind);
+    this.commit({ ...this.state, tabs: [...this.state.tabs, tab], ...placement }, true);
+  }
+
+  /**
+   * 把一个标签放进当前阅读区：单栏就是当前标签；双栏时优先聚焦已有栏，
+   * 否则使用聚焦栏；若聚焦栏非空而另一栏为空（刚开双栏），自动填到空栏。
+   *
+   * @param id - 要显示并聚焦的标签 id。
+   * @returns 更新后的栏数、栏位、聚焦栏与 activeTabId。
+   */
+  private placementFor(id: string, knownKind?: NoteTab['kind']): {
+    paneCount: 1 | 2;
+    paneIds: [string | null, string | null];
+    focusedPane: 0 | 1;
+    activeTabId: string | null;
+  } {
+    const { paneCount, paneIds, focusedPane } = this.state;
+    if (paneCount === 1) {
+      return { paneCount: 1, paneIds: [id, null], focusedPane: 0, activeTabId: id };
+    }
+    const kind = knownKind ?? this.state.tabs.find((tab) => tab.id === id)?.kind;
+    if (kind === 'skills' || kind === 'external') {
+      // 技能目录页 / 不可读文件提示页没有左右阅读表面：退出双栏，用单栏完整展示。
+      return { paneCount: 1, paneIds: [id, null], focusedPane: 0, activeTabId: id };
+    }
+    const existing = paneIds.indexOf(id);
+    if (existing === 0 || existing === 1) {
+      return { paneCount: 2, paneIds, focusedPane: existing, activeTabId: id };
+    }
+    const next: [string | null, string | null] = [paneIds[0], paneIds[1]];
+    const other = focusedPane === 0 ? 1 : 0;
+    if (next[focusedPane] !== null && next[other] === null) {
+      next[other] = id;
+      return { paneCount: 2, paneIds: next, focusedPane: other, activeTabId: id };
+    }
+    next[focusedPane] = id;
+    return { paneCount: 2, paneIds: next, focusedPane, activeTabId: id };
+  }
+
+  /**
+   * 进入左右双栏阅读：当前激活标签留在左栏，右栏空着等待选择；焦点仍在左栏。
+   *
+   * 随后点另一个未显示标签 / 从文件树打开文件会自动填入右栏（见 placementFor）。
+   * 没有激活标签时不做任何事。
+   */
+  splitPane(): void {
+    if (this.state.paneCount === 2) return;
+    const current = this.state.activeTabId;
+    if (current === null) return;
+    this.commit(
+      {
+        ...this.state,
+        paneCount: 2,
+        paneIds: [current, null],
+        focusedPane: 0,
+        activeTabId: current,
+      },
+      true,
+    );
+  }
+
+  /** 退出双栏：保留当前聚焦栏的标签（空则取另一栏）占满单栏；其余标签仍打开。 */
+  closeSplit(): void {
+    if (this.state.paneCount === 1) return;
+    const keep = this.state.paneIds[this.state.focusedPane] ?? this.state.paneIds[1 - this.state.focusedPane];
+    this.commit(
+      { ...this.state, paneCount: 1, paneIds: [keep, null], focusedPane: 0, activeTabId: keep },
+      true,
+    );
+  }
+
+  /** 聚焦左栏或右栏；聚焦空栏时 activeTabId 为 null，公共工具条暂时不出现。 */
+  focusPane(index: 0 | 1): void {
+    if (this.state.paneCount !== 2 || this.state.focusedPane === index) return;
+    this.commit(
+      { ...this.state, focusedPane: index, activeTabId: this.state.paneIds[index] ?? null },
+      true,
+    );
+  }
+
+  /** 交换左右栏的文档与顺序；焦点跟随原文档移动到另一侧。 */
+  swapPanes(): void {
+    if (this.state.paneCount !== 2) return;
+    const paneIds: [string | null, string | null] = [this.state.paneIds[1], this.state.paneIds[0]];
+    const focusedPane: 0 | 1 = this.state.focusedPane === 0 ? 1 : 0;
+    this.commit({ ...this.state, paneIds, focusedPane, activeTabId: paneIds[focusedPane] ?? null }, true);
+  }
+
+  /**
+   * 把标签指定到左/右栏。
+   *
+   * 已显示在另一栏：两栏都有文档则互换；目标为空则移过去。
+   * 原本隐藏：替换目标栏当前文档（原文档仍打开，退回隐藏标签）。
+   */
+  moveTabToPane(id: string, paneIndex: 0 | 1): void {
+    if (this.state.paneCount !== 2 || !this.state.tabs.some((tab) => tab.id === id)) return;
+    const next: [string | null, string | null] = [this.state.paneIds[0], this.state.paneIds[1]];
+    const source = next.indexOf(id);
+    if (source === paneIndex) {
+      this.focusPane(paneIndex);
+      return;
+    }
+    if (source === 0 || source === 1) {
+      next[source] = next[paneIndex];
+      next[paneIndex] = id;
+    } else {
+      next[paneIndex] = id;
+    }
+    this.commit({ ...this.state, paneIds: next, focusedPane: paneIndex, activeTabId: id }, true);
   }
 
   /**
@@ -598,10 +948,33 @@ export class NotesStore {
 
     const drafts = { ...this.state.drafts };
     delete drafts[id];
-    const scroll = { ...this.state.scroll };
-    delete scroll[id];
+    const readingPositions = { ...this.state.readingPositions };
+    delete readingPositions[id];
 
-    this.commit({ ...this.state, tabs, activeTabId, drafts, scroll }, true);
+    let paneCount = this.state.paneCount;
+    let paneIds: [string | null, string | null] = [this.state.paneIds[0], this.state.paneIds[1]];
+    let focusedPane = this.state.focusedPane;
+
+    if (paneCount === 2 && (paneIds[0] === id || paneIds[1] === id)) {
+      // 关闭双栏里显示的任一篇：另一篇（若还在）回到单栏占满；没有就取相邻剩余标签。
+      const survivor =
+        paneIds.find((paneId) => paneId !== null && paneId !== id) ??
+        tabs[Math.max(0, index - 1)]?.id ??
+        tabs[0]?.id ??
+        null;
+      activeTabId = survivor;
+      paneCount = 1;
+      paneIds = [survivor, null];
+      focusedPane = 0;
+    } else if (paneCount === 1) {
+      paneIds = [activeTabId, null];
+      focusedPane = 0;
+    }
+
+    this.commit(
+      { ...this.state, tabs, activeTabId, paneCount, paneIds, focusedPane, drafts, readingPositions },
+      true,
+    );
   }
 
   /**
@@ -637,13 +1010,40 @@ export class NotesStore {
     }
 
     const drafts = { ...this.state.drafts };
-    const scroll = { ...this.state.scroll };
+    const readingPositions = { ...this.state.readingPositions };
     for (const tab of removed) {
       delete drafts[tab.id];
-      delete scroll[tab.id];
+      delete readingPositions[tab.id];
     }
 
-    this.commit({ ...this.state, tabs, activeTabId, drafts, scroll }, true);
+    let paneCount = this.state.paneCount;
+    let paneIds: [string | null, string | null] = [this.state.paneIds[0], this.state.paneIds[1]];
+    let focusedPane = this.state.focusedPane;
+    const displayedRemoved =
+      paneCount === 2 && paneIds.some((paneId) => paneId !== null && ids.has(paneId));
+
+    if (paneCount === 2 && displayedRemoved) {
+      const survivor =
+        paneIds.find((paneId) => paneId !== null && !ids.has(paneId)) ?? null;
+      if (survivor !== null) {
+        activeTabId = survivor;
+      } else if (activeTabId === null || ids.has(activeTabId)) {
+        if (activeTabId === null || !tabs.some((tab) => tab.id === activeTabId)) {
+          activeTabId = tabs[0]?.id ?? null;
+        }
+      }
+      paneCount = 1;
+      paneIds = [activeTabId, null];
+      focusedPane = 0;
+    } else if (paneCount === 1) {
+      paneIds = [activeTabId, null];
+      focusedPane = 0;
+    }
+
+    this.commit(
+      { ...this.state, tabs, activeTabId, paneCount, paneIds, focusedPane, drafts, readingPositions },
+      true,
+    );
   }
 
   /**
@@ -699,7 +1099,7 @@ export class NotesStore {
   activateTab(id: string): void {
     if (this.state.activeTabId === id) return;
     if (!this.state.tabs.some((tab) => tab.id === id)) return;
-    this.commit({ ...this.state, activeTabId: id }, true);
+    this.commit({ ...this.state, ...this.placementFor(id) }, true);
   }
 
   /** 把草稿写回 tab 的正式内容（保存成功后调用）。 */
@@ -717,15 +1117,25 @@ export class NotesStore {
   }
 
   /**
-   * 记住某个 tab 的滚动位置。
+   * 记住某个 tab 的阅读位置（只更新传入的表面，另一个表面原样保留）。
    *
    * 滚动是高频事件，所以这里**不通知订阅者**：只静默改内存状态并排一次落盘。
    * 否则每滚一像素都会触发 NotesPanel 重渲染，长文档下纯属浪费 ——
    * 而滚动位置本身不影响任何已渲染的内容。
+   *
+   * @param id - 标签 id。
+   * @param patch - 要更新的编辑/预览位置。
    */
-  setScroll(id: string, top: number): void {
-    if (this.state.scroll[id] === top) return;
-    this.state = { ...this.state, scroll: { ...this.state.scroll, [id]: top } };
+  setReadingPosition(id: string, patch: ReadingPosition): void {
+    const previous = this.state.readingPositions[id] ?? {};
+    const next: ReadingPosition = { ...previous, ...patch };
+    const unchanged =
+      previous.editorTop === next.editorTop &&
+      previous.preview?.block === next.preview?.block &&
+      previous.preview?.ratio === next.preview?.ratio &&
+      previous.preview?.top === next.preview?.top;
+    if (unchanged) return;
+    this.state = { ...this.state, readingPositions: { ...this.state.readingPositions, [id]: next } };
     this.schedulePersist();
   }
 
@@ -735,13 +1145,17 @@ export class NotesStore {
     const drafts = { ...this.state.drafts };
     const draft = drafts[id];
     delete drafts[id];
-    const scroll = { ...this.state.scroll };
-    const top = scroll[id];
-    delete scroll[id];
+    const readingPositions = { ...this.state.readingPositions };
+    const position = readingPositions[id];
+    delete readingPositions[id];
 
-    const next: NotesState = { ...this.state, tabs, drafts, scroll };
+    const paneIds: [string | null, string | null] = [
+      this.state.paneIds[0] === id ? path : this.state.paneIds[0],
+      this.state.paneIds[1] === id ? path : this.state.paneIds[1],
+    ];
+    const next: NotesState = { ...this.state, tabs, paneIds, drafts, readingPositions };
     if (draft !== undefined) drafts[path] = draft;
-    if (top !== undefined) scroll[path] = top;
+    if (position !== undefined) readingPositions[path] = position;
     if (this.state.activeTabId === id) next.activeTabId = path;
     this.commit(next, true);
   }
@@ -922,9 +1336,9 @@ export class NotesStore {
       return next;
     };
 
-    const scroll: Record<string, number> = {};
-    for (const [key, value] of Object.entries(this.state.scroll)) {
-      scroll[remap(key)] = value;
+    const readingPositions: Record<string, ReadingPosition> = {};
+    for (const [key, value] of Object.entries(this.state.readingPositions)) {
+      readingPositions[remap(key)] = value;
     }
     const drafts = remapRecord(this.state.drafts);
 
@@ -933,8 +1347,15 @@ export class NotesStore {
     const expanded = this.state.expanded.map((item) => remap(item));
 
     const activeTabId = this.state.activeTabId === null ? null : remap(this.state.activeTabId);
+    const paneIds: [string | null, string | null] = [
+      this.state.paneIds[0] === null ? null : remap(this.state.paneIds[0]),
+      this.state.paneIds[1] === null ? null : remap(this.state.paneIds[1]),
+    ];
 
-    this.commit({ ...this.state, tabs, pinned, scroll, drafts, expanded, activeTabId }, true);
+    this.commit(
+      { ...this.state, tabs, pinned, readingPositions, drafts, expanded, activeTabId, paneIds },
+      true,
+    );
   }
 
   // -------------------------------------------------------------------------

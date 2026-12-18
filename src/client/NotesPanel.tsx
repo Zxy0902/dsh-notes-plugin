@@ -10,9 +10,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { NotesApi, type AgentInstructionFile, type DirEntry, type SkillSummary, type SkillTreeNode } from './api';
 import { basenameOf, dirnameOf, isSkillFile, messageOf, openKindFor, revealLabelOf } from './paths';
 import { IconFolder, IconSkill } from './icons';
-import { EditorPane } from './EditorPane';
+import { EditorPane, type ViewMode } from './EditorPane';
+import { defaultViewMode } from './codeColor';
 import { NotesSidebar } from './Sidebar';
 import { ConfirmDialog, ContextMenu, CreateDialog } from './Dialogs';
+import { NotesSettingsDialog } from './SettingsDialog';
 import { ExternalPane } from './Panes';
 import { TabStrip } from './TabStrip';
 import { SkillListPane } from './SkillListPane';
@@ -93,6 +95,8 @@ export function NotesPanel({
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const [notice, setNotice] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  /** 阅读器内统一设置弹窗是否打开。 */
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   /** 正在被拖拽的路径；null 表示没有进行中的拖拽。 */
   const [draggingPath, setDraggingPath] = useState<string | null>(null);
@@ -212,6 +216,61 @@ export function NotesPanel({
     () => state.tabs.find((tab) => tab.id === state.activeTabId) ?? null,
     [state.tabs, state.activeTabId],
   );
+  const splitOpen = state.paneCount === 2;
+  const leftTab = useMemo(
+    () => (state.paneIds[0] === null ? null : state.tabs.find((tab) => tab.id === state.paneIds[0])) ?? null,
+    [state.tabs, state.paneIds],
+  );
+  const rightTab = useMemo(
+    () => (state.paneIds[1] === null ? null : state.tabs.find((tab) => tab.id === state.paneIds[1])) ?? null,
+    [state.tabs, state.paneIds],
+  );
+  /**
+   * 双栏时每个文档临时选择的显示方式（仅 edit / preview）。
+   *
+   * 存在标签 id 上，互换栏位时跟着文档一起走；未记录时 md 默认 preview
+   * （`mdViewMode === 'edit'` 则 edit），txt/code 按各自默认的 edit。
+   */
+  const [splitModes, setSplitModes] = useState<Record<string, ViewMode>>({});
+  const splitModeOf = useCallback(
+    (tab: NoteTab): ViewMode => {
+      if (tab.kind === 'md') {
+        return splitModes[tab.id] ?? (store.getSnapshot().mdViewMode === 'edit' ? 'edit' : 'preview');
+      }
+      if (tab.kind === 'global') return splitModes[tab.id] ?? 'preview';
+      return defaultViewMode(tab.kind, tab.path, store.getSnapshot().mdViewMode);
+    },
+    [splitModes, store],
+  );
+
+  /**
+   * 公共「编辑 / 预览」切换：默认只改聚焦栏；设置 splitViewScope='both' 时
+   * 同步作用于两个显示的 Markdown 栏，txt / 代码仍按自己的单视图规则。
+   */
+  const requestSplitMode = useCallback(
+    (next: ViewMode): void => {
+      if (next === 'split') return;
+      const targets: string[] = [];
+      if (state.splitViewScope === 'both') {
+        for (const paneId of state.paneIds) {
+          if (paneId === null) continue;
+          const target = state.tabs.find((tab) => tab.id === paneId);
+          if (target !== undefined && (target.kind === 'md' || target.kind === 'global')) {
+            targets.push(paneId);
+          }
+        }
+      } else if (state.activeTabId !== null) {
+        targets.push(state.activeTabId);
+      }
+      if (targets.length === 0) return;
+      setSplitModes((previous) => {
+        const nextModes = { ...previous };
+        for (const id of targets) nextModes[id] = next;
+        return nextModes;
+      });
+    },
+    [state.activeTabId, state.paneIds, state.splitViewScope, state.tabs],
+  );
 
   /** 短暂提示。 */
   const flash = useCallback((message: string) => {
@@ -244,6 +303,18 @@ export function NotesPanel({
       bubble.style.display = 'none';
       bubble.textContent = '';
     };
+    const show = (anchor: HTMLElement, text: string, delay: number): void => {
+      clear();
+      timer = setTimeout(() => {
+        const rect = anchor.getBoundingClientRect();
+        bubble.textContent = text;
+        bubble.style.display = 'block';
+        // 先显示再量宽度，才知道右边界够不够。
+        const x = Math.max(8, Math.min(rect.left, window.innerWidth - bubble.offsetWidth - 8));
+        bubble.style.left = `${String(x)}px`;
+        bubble.style.top = `${String(rect.bottom + 6)}px`;
+      }, delay);
+    };
     const over = (event: PointerEvent): void => {
       const holder = (event.target as HTMLElement | null)?.closest('[data-tip]');
       const text = holder instanceof HTMLElement ? (holder.getAttribute('data-tip') ?? '') : '';
@@ -253,27 +324,35 @@ export function NotesPanel({
         return;
       }
       if (bubble.style.display === 'block' && bubble.textContent === text) return;
-      clear();
-        const anchor = holder as HTMLElement;
-      timer = setTimeout(() => {
-        const rect = anchor.getBoundingClientRect();
-        bubble.textContent = text;
-        bubble.style.display = 'block';
-        // 先显示再量宽度，才知道右边界够不够。
-        const x = Math.max(8, Math.min(rect.left, window.innerWidth - bubble.offsetWidth - 8));
-        bubble.style.left = `${String(x)}px`;
-        bubble.style.top = `${String(rect.bottom + 6)}px`;
-      }, 280);
+      show(holder as HTMLElement, text, 280);
+    };
+    /** 键盘聚焦时也显示提示；与指针悬停共用同一套定位与边界处理。 */
+    const focusIn = (event: FocusEvent): void => {
+      const holder = (event.target as HTMLElement | null)?.closest('[data-tip]');
+      const text = holder instanceof HTMLElement ? (holder.getAttribute('data-tip') ?? '') : '';
+      if (text === '') {
+        hide();
+        return;
+      }
+      show(holder as HTMLElement, text, 0);
     };
 
     document.addEventListener('pointerover', over);
+    document.addEventListener('focusin', focusIn);
+    document.addEventListener('focusout', hide);
     document.addEventListener('pointerdown', hide);
+    // 点击会改变切换型按钮的 data-tip（如“左右分栏阅读” ↔ “退出双栏阅读”），
+    // 但焦点不会离开按钮；收起旧气泡，等下一次聚焦再按新文案显示。
+    document.addEventListener('click', hide);
     document.addEventListener('pointerleave', hide);
     window.addEventListener('blur', hide);
     return () => {
       clear();
       document.removeEventListener('pointerover', over);
+      document.removeEventListener('focusin', focusIn);
+      document.removeEventListener('focusout', hide);
       document.removeEventListener('pointerdown', hide);
+      document.removeEventListener('click', hide);
       document.removeEventListener('pointerleave', hide);
       window.removeEventListener('blur', hide);
       bubble.remove();
@@ -1023,10 +1102,85 @@ export function NotesPanel({
               showFolderToggle={narrow}
               onToggleFolder={() => void chooseFolder()}
               root={state.root}
+              maxRows={state.tabMaxRows}
+              overflowMenuMode={state.tabOverflowMenu}
+              splitOpen={splitOpen}
+              paneIds={state.paneIds}
+              onToggleSplit={() => (splitOpen ? store.closeSplit() : store.splitPane())}
+              onSwapPanes={() => store.swapPanes()}
+              onMoveToPane={(id, pane) => store.moveTabToPane(id, pane)}
+              onOpenSettings={() => setSettingsOpen(true)}
               onMove={(id, slot) => store.moveTab(id, slot)}
             />
 
-            {activeTab === null ? (
+            {splitOpen ? (
+              <div className="dsh-notes__splitreader">
+                {leftTab === null ? (
+                  <div
+                    className={`dsh-notes__splitempty dsh-notes__splitempty--left${state.focusedPane === 0 ? ' dsh-notes__splitempty--focused' : ''}`}
+                    role="button"
+                    tabIndex={0}
+                    onMouseDown={() => store.focusPane(0)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        store.focusPane(0);
+                      }
+                    }}
+                  >
+                    <div className="dsh-notes__splitempty-title">左栏还没有文档</div>
+                    <p>点击这一栏聚焦，再点上方未显示的标签或从左侧文件树打开文档；在标签上右键也可选择「在左栏打开」。</p>
+                  </div>
+                ) : (
+                  <EditorPane
+                    key={leftTab.id}
+                    tab={leftTab}
+                    root={state.root}
+                    api={api}
+                    store={store}
+                    onNotice={flash}
+                    viewModeOverride={splitModeOf(leftTab)}
+                    onViewModeRequest={requestSplitMode}
+                    showChrome={state.focusedPane === 0}
+                    paneSlot={0}
+                    paneFocused={state.focusedPane === 0}
+                    onFocusPane={(pane) => store.focusPane(pane)}
+                  />
+                )}
+                {rightTab === null ? (
+                  <div
+                    className={`dsh-notes__splitempty dsh-notes__splitempty--right${state.focusedPane === 1 ? ' dsh-notes__splitempty--focused' : ''}`}
+                    role="button"
+                    tabIndex={0}
+                    onMouseDown={() => store.focusPane(1)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        store.focusPane(1);
+                      }
+                    }}
+                  >
+                    <div className="dsh-notes__splitempty-title">右栏还没有文档</div>
+                    <p>点击上方未显示的标签，或从左侧文件树打开文档，就会填入右栏；也可以在标签上右键选择「在右栏打开」。</p>
+                  </div>
+                ) : (
+                  <EditorPane
+                    key={rightTab.id}
+                    tab={rightTab}
+                    root={state.root}
+                    api={api}
+                    store={store}
+                    onNotice={flash}
+                    viewModeOverride={splitModeOf(rightTab)}
+                    onViewModeRequest={requestSplitMode}
+                    showChrome={state.focusedPane === 1}
+                    paneSlot={1}
+                    paneFocused={state.focusedPane === 1}
+                    onFocusPane={(pane) => store.focusPane(pane)}
+                  />
+                )}
+              </div>
+            ) : activeTab === null ? (
               <div className="dsh-notes__empty">
                 <h3>没有打开的标签页</h3>
                 <p>从左侧文件树选择一个文件，或点右上角的 + 新建笔记。</p>
@@ -1063,7 +1217,6 @@ export function NotesPanel({
                 root={state.root}
                 api={api}
                 store={store}
-                initialScroll={state.scroll[activeTab.id] ?? 0}
                 onNotice={flash}
               />
             )}
@@ -1086,6 +1239,10 @@ export function NotesPanel({
           }}
           onError={(message) => flash(message)}
         />
+      )}
+
+      {settingsOpen && (
+        <NotesSettingsDialog api={api} store={store} onClose={() => setSettingsOpen(false)} />
       )}
 
       {/* 文件右键菜单 */}
@@ -1189,4 +1346,3 @@ export function NotesPanel({
 // ---------------------------------------------------------------------------
 // 左侧栏：文件夹 + 置顶 + 树
 // ---------------------------------------------------------------------------
-

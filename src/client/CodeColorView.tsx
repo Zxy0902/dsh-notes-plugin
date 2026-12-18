@@ -6,12 +6,13 @@
  * Markdown，直接丢进去会被解析得面目全非。染色要的是「原样按语法着色」，
  * 所以单独渲染：自己取 token、自己按行铺。
  *
- * 【为什么用 useCodeHighlighter 而不是自己接 shiki】它是 DSH 自己的高亮器：
+ * 【为什么用可选的 DSH hook 而不是自己接 shiki】它通过 hostUi 使用 DSH 自己的高亮器：
  * 同步、grammar 白名单、颜色走 `--shiki-*` 主题变量（明暗主题自动跟随）。
  * 自己接一个高亮库等于往 bundle 里塞第二个高亮引擎，而且颜色要自己配一套。
+ * hook 缺失时按钮不出现、视图走纯文本兜底，不影响笔记其余功能。
  */
 import { useMemo } from 'react';
-import { useCodeHighlighter, type HighlightSpan } from '@deepseek-ai/dsh-client-ui-primitives';
+import { useOptionalCodeHighlighter, type HighlightSpan } from './hostUi';
 import { colorWithFallback } from './codeColor';
 import type { JSX } from 'react';
 
@@ -46,7 +47,7 @@ export interface CodeColorViewProps {
  * @returns 带行号与颜色的代码视图。
  */
 export function CodeColorView({ text, language }: CodeColorViewProps): JSX.Element {
-  const highlight = useCodeHighlighter(language);
+  const highlight = useOptionalCodeHighlighter(language);
 
   /**
    * 取出按行分组的 token。
@@ -55,6 +56,7 @@ export function CodeColorView({ text, language }: CodeColorViewProps): JSX.Eleme
    * 留着会在代码末尾顶出一行空行号。
    */
   const lines = useMemo<HighlightSpan[][] | null>(() => {
+    if (highlight === undefined) return null;
     const result = highlight(text);
     if (result === undefined) return null;
     if (result.length > 0) {
@@ -105,7 +107,7 @@ export function CodeColorView({ text, language }: CodeColorViewProps): JSX.Eleme
               : run.map((span, at) => {
                   // 颜色必须补兜底：主题里缺这个变量时 var() 会静默回落到
                   // 继承色（黑），显示成「只有个别 token 有颜色」。
-                  const color = colorWithFallback(span.style.color);
+                  const color = colorWithFallback(span.style?.color);
                   return (
                     // 同一段文本里可能有多个同色 span，下标作 key 同样安全。
                     <span key={at} style={color === undefined ? undefined : { color }}>

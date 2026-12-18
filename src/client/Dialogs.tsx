@@ -24,7 +24,7 @@ import type { JSX, ReactNode } from 'react';
 // 模态对话框骨架（ConfirmDialog / CreateDialog 共用）
 // ---------------------------------------------------------------------------
 
-interface ModalShellProps {
+export interface ModalShellProps {
   title: string;
   /** Esc / 关闭按钮 / 点遮罩时调用。 */
   onClose: () => void;
@@ -32,6 +32,8 @@ interface ModalShellProps {
   children: ReactNode;
   /** 底部动作区（右对齐）。 */
   footer: ReactNode;
+  /** 卡片变体类名（如设置弹窗的加宽尺寸）；默认保持官方 380px。 */
+  className?: string;
 }
 
 /**
@@ -40,7 +42,7 @@ interface ModalShellProps {
  * 标题用 `aria-labelledby` 关联（不用 aria-label），关闭按钮带可读名称；
  * 遮罩点击关闭，卡片内点击不冒泡到遮罩。
  */
-function ModalShell({ title, onClose, children, footer }: ModalShellProps): ReactNode {
+export function ModalShell({ title, onClose, children, footer, className }: ModalShellProps): ReactNode {
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const titleId = useId();
   useModalLayer(dialogRef, true, onClose);
@@ -50,7 +52,7 @@ function ModalShell({ title, onClose, children, footer }: ModalShellProps): Reac
       <div className="dsh-notes__modal-mask" aria-hidden="true" onClick={onClose} />
       <div
         ref={dialogRef}
-        className="dsh-notes__dialog"
+        className={`dsh-notes__dialog${className === undefined ? '' : ` ${className}`}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}

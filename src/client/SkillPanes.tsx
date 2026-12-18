@@ -8,7 +8,7 @@
  * 技能常把正文拆进 `rules/`、`references/` 等子目录，塞进这里会把正文挤窄，
  * 而左侧那一栏本来就是「文件导航」的位置。
  */
-import type { MarkdownLabels } from '@deepseek-ai/dsh-client-ui-primitives';
+import type { MarkdownLabels } from './hostUi';
 import { MarkdownView } from './MarkdownView';
 import type { JSX } from 'react';
 

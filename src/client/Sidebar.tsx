@@ -8,10 +8,9 @@
  * 它只关心「你自己的笔记目录」。浏览技能时，外壳会整块换成 `SkillTreePane`。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FileTypeIcon } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { DirEntry, FileSearchHit, NotesApi } from './api';
 import {
-  IconCaret, IconCheck, IconClose, IconFolder, IconLocate, IconPin,
+  FileGlyph, IconCaret, IconCheck, IconClose, IconFolder, IconLocate, IconPin,
   IconRefresh, IconSearch, IconSkill, IconUnfoldLess, IconUnfoldMore,
 } from './icons';
 import { ContextMenu } from './Dialogs';
@@ -360,7 +359,7 @@ function FileSearch(props: FileSearchProps): JSX.Element {
               onMouseEnter={() => setCursor(index)}
             >
               <span className="dsh-notes__search-ic">
-                <FileTypeIcon path={hit.name} size={13} />
+                <FileGlyph path={hit.name} size={13} />
               </span>
               <span className="dsh-notes__search-name">{hit.name}</span>
               {hit.dir !== '' && <span className="dsh-notes__search-dir">{hit.dir}</span>}
@@ -912,7 +911,7 @@ export function NotesSidebar(props: SidebarProps): JSX.Element {
                   }}
                 >
                   <span className="dsh-notes__pin-ic">
-                    <FileTypeIcon path={name} size={13} />
+                    <FileGlyph path={name} size={13} />
                   </span>
                   <span className="dsh-notes__pin-name">{name}</span>
                   {/* 缝隙指示线：预览里排到最前的卡左缘 = 插到最前；
@@ -1474,7 +1473,7 @@ function TreeNode(props: TreeNodeProps): JSX.Element | null {
       >
         <span className="dsh-notes__caret" />
         <span style={{ display: 'grid', placeItems: 'center' }}>
-          <FileTypeIcon path={entry.name} size={14} />
+          <FileGlyph path={entry.name} size={14} />
         </span>
         {props.renamingPath === entry.path ? (
           <RenameField

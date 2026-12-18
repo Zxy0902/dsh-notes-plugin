@@ -1,6 +1,6 @@
 {
   "name": "dsh-client-ui-notes",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "DSH 笔记插件：主面板阅读器 + 备忘录，支持 Markdown 左编右渲、代码语法染色、txt 编辑、文件树与置顶。",
   "type": "module",
   "main": "lib/index.js",
@@ -76,7 +76,6 @@
   },
   "peerDependencies": {
     "@deepseek-ai/dsh": "^0.3.0-rc.1",
-    "@deepseek-ai/dsh-client-ui-primitives": "^0.3.0-rc.1",
     "react": "^19.3.1"
   },
   "devDependencies": {

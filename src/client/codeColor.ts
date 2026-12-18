@@ -12,13 +12,10 @@
  * 依赖 `languageForPath`：那张扩展名表是 DSH 各处代码界面**共用**的同一份，
  * 用它就不会出现「这里认 .sql、那里不认」。
  *
- * 【从 primitives 取，不从 util-code-language 直接取】客户端的 bundle 只能
- * require 宿主冻结清单里的平台模块，`@deepseek-ai/dsh-util-code-language`
- * 不在清单里，直接 import 会让 bundle 加载失败。而 primitives 已经把它
- * **重导出**了（见其 code-highlighting.d.ts 的 `export { ... languageForPath }
- * from '@deepseek-ai/dsh-util-code-language'`），走这条路不新增任何依赖。
+ * 扩展名表与高亮器都通过 hostUi 可选适配层取得：DSH 版本没有提供这两个
+ * 能力时只隐藏「染色」入口、保留纯文本编辑，不让插件加载失败。
  */
-import { languageForPath } from '@deepseek-ai/dsh-client-ui-primitives';
+import { hostUi } from './hostUi';
 
 /**
  * 允许染色的语言白名单。
@@ -67,6 +64,10 @@ const COLORABLE_LANGUAGES = new Set([
  */
 export function isCodeFile(path: string | null): boolean {
   if (path === null || path === '') return false;
+  const languageForPath = hostUi.languageForPath;
+  if (typeof languageForPath !== 'function' || typeof hostUi.useCodeHighlighter !== 'function') {
+    return false;
+  }
   const language = languageForPath(path);
   if (language === undefined) return false;
   return COLORABLE_LANGUAGES.has(language);
@@ -125,7 +126,8 @@ export function colorWithFallback(color: unknown): string | undefined {
  */
 export function languageOf(path: string | null): string | undefined {
   if (path === null || path === '') return undefined;
-  return languageForPath(path);
+  const languageForPath = hostUi.languageForPath;
+  return typeof languageForPath === 'function' ? languageForPath(path) : undefined;
 }
 
 /**

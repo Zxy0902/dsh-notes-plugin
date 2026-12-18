@@ -10,8 +10,14 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { SegmentedControl, type MarkdownLabels } from '@deepseek-ai/dsh-client-ui-primitives';
-import { MarkdownView } from './MarkdownView';
+import { SegmentedChoice } from './SegmentedChoice';
+import type { MarkdownLabels } from './hostUi';
+import { MarkdownView, ensureMermaidBefore } from './MarkdownView';
+import {
+  capturePreviewAnchor,
+  previewAnchorTarget,
+  previewScrollForAnchor,
+} from './readingPosition';
 import { CodeColorView } from './CodeColorView';
 import { defaultViewMode, isCodeFile, languageOf } from './codeColor';
 import type { NotesApi } from './api';
@@ -23,12 +29,26 @@ import { useOutline, OutlinePane } from './OutlinePane';
 import { IconSearch } from './icons';
 import { useFind } from './useFind';
 import { useUndo } from './undo';
+import {
+  countTextChars,
+  countTextLines,
+  countUtf8Bytes,
+  nextStatusMetric,
+  type StatusMetric,
+} from './textStats';
 import type { JSX } from 'react';
 
 /** MarkdownText 要求的本地化标签（稳定引用，避免打断解析缓存）。 */
 const MARKDOWN_LABELS: MarkdownLabels = {
   code: { copyLabel: '复制', copiedLabel: '已复制' },
   footnotes: '脚注',
+};
+
+/** 底栏三项统计的显示名称（也用于按钮的可访问名称）。 */
+const STATUS_METRIC_LABELS: Record<StatusMetric, string> = {
+  chars: '字数',
+  lines: '行数',
+  bytes: '字节数',
 };
 
 /**
@@ -52,7 +72,7 @@ function isMarkdownTab(tab: NoteTab): boolean {
   return tab.kind === 'md' || tab.kind === 'global';
 }
 
-/** 显示方式的可选项（供 SegmentedControl 使用）。 */
+/** 显示方式的可选项（供 SegmentedChoice 使用）。 */
 const VIEW_MODE_OPTIONS = [
   { value: 'edit' as const, label: '编辑' },
   { value: 'split' as const, label: '分栏' },
@@ -65,7 +85,6 @@ export interface EditorPaneProps {
   root: string;
   api: NotesApi;
   store: NotesStore;
-  initialScroll: number;
   onNotice: (message: string) => void;
   /**
    * 有值时在文档头最左侧显示「← 标签」。
@@ -76,6 +95,18 @@ export interface EditorPaneProps {
   backLabel?: string | undefined;
   /** 点「←」时的动作。 */
   onBack?: (() => void) | undefined;
+  /** 双栏时由 NotesPanel 受控的显示方式；单栏不传，沿用组件内部状态。 */
+  viewModeOverride?: ViewMode;
+  /** 受控模式下的切换请求（由父层决定只改本栏还是两栏同步）。 */
+  onViewModeRequest?: (next: ViewMode) => void;
+  /** 是否渲染公共文档头、大纲、查找条与底栏；双栏非聚焦栏只渲染正文。 */
+  showChrome?: boolean;
+  /** 双栏槽位（0 左 / 1 右），供网格定位与聚焦高亮样式使用。 */
+  paneSlot?: 0 | 1;
+  /** 此栏当前是否聚焦。 */
+  paneFocused?: boolean;
+  /** 鼠标按下此栏时请求聚焦（公共按钮与底栏随之作用于它）。 */
+  onFocusPane?: (pane: 0 | 1) => void;
 }
 
 /** 单个 tab 的编辑/预览区。 */
@@ -117,19 +148,17 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
   }, [text, undo]);
 
   /**
-   * 正文字数（不计空白）。
+   * 底栏统计：字数（不计空白）、逻辑行数、UTF-8 原始字节数。
    *
-   * 口径是「去掉所有空白字符后的字符数」，而不是 `text.length`：换行与缩进
-   * 是排版不是内容，算进去会让同一个文件在不同缩进下显示出不同字数。
-   * 中文场景下这个数最接近「写了多少字」，英文则相当于字母数。
-   *
-   * emoji 等辅助平面字符在 UTF-16 里占两个码元，直接用 `.length` 会数成 2；
-   * 只在真的出现这类字符时才展开成码点数组，常见文本仍走 O(n) 的轻量路径。
+   * 三项都随当前编辑文本（含未保存改动）计算；字节数是保存后实际写入磁盘的
+   * 编码长度，不用磁盘上尚未更新的旧文件大小冒充。
    */
-  const charCount = useMemo(() => {
-    const cleaned = text.replace(/\s/g, '');
-    return /[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(cleaned) ? [...cleaned].length : cleaned.length;
-  }, [text]);
+  const stats = useMemo(
+    () => ({ chars: countTextChars(text), lines: countTextLines(text), bytes: countUtf8Bytes(text) }),
+    [text],
+  );
+  /** 当前显示的统计项；偏好存在 store，与设置弹窗共用一份。 */
+  const statusMetric = store.getSnapshot().statusMetric;
 
   // 打开 tab 时读文件（已有草稿则跳过，避免覆盖未保存内容）。
   useEffect(() => {
@@ -183,9 +212,9 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
    * 记录编辑栏滚动位置，用于「记忆功能」。
    * 用 ref 包一层，避免每次渲染换函数身份导致同步钩子反复重建。
    */
-  const rememberScroll = useCallback(
+  const rememberEditorScroll = useCallback(
     (top: number) => {
-      store.setScroll(tab.id, top);
+      store.setReadingPosition(tab.id, { editorTop: Math.max(0, top) });
     },
     [store, tab.id],
   );
@@ -209,8 +238,13 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
    * 后者很重要 —— 偏好是全局的，但 `.md`/`.txt` 不该被它影响。
    */
   const [codeColor, setCodeColor] = useState(() => store.getSnapshot().codeColor && colorable);
-  /** 编辑框是否自动换行。全局偏好，见 store 的 wordWrap。 */
-  const [wordWrap, setWordWrap] = useState(() => store.getSnapshot().wordWrap);
+  /**
+   * 编辑框是否自动换行。全局偏好，见 store 的 wordWrap。
+   *
+   * 直接从 store 快照读、不在组件里另存一份：底栏按钮与设置弹窗都会改它，
+   * 两份状态会不同步。
+   */
+  const wordWrap = store.getSnapshot().wordWrap;
 
   /* ---------------- 染色叠加层 ----------------
    *
@@ -252,10 +286,22 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
    * 面板里切换时走 `chooseView`，那里会同时更新偏好；而「打开另一个文件」时
    * EditorPane 会重新挂载（key 是 tab.id），因此自然读到最新的偏好。
    */
-  const [viewMode, setViewMode] = useState<ViewMode>(() =>
+  const [internalViewMode, setInternalViewMode] = useState<ViewMode>(() =>
     // 统一由 codeColor.ts 判定：染色时只能 preview，md 沿用偏好，其余编辑。
     defaultViewMode(tab.kind, tab.path, store.getSnapshot().mdViewMode),
   );
+  /** 双栏由父层统一管理两栏模式；单栏继续用内部 state。 */
+  const viewMode = props.viewModeOverride ?? internalViewMode;
+  /** 非聚焦栏不渲染公共栏；默认（单栏）始终渲染。 */
+  const chromeVisible = props.showChrome !== false;
+  /** 双栏槽位由 NotesPanel 显式传入；单栏不传。 */
+  const splitPane = props.paneSlot !== undefined;
+  /**
+   * 非聚焦栏的文档头 / 底栏虽然看不见，仍要占据双栏网格的首尾两行。
+   * 尤其当聚焦栏为空时，有文档的一侧会失去 chromeVisible：若此时直接卸载两栏，
+   * 网格行高会塌陷，另一侧正文在左右切换焦点时上下跳动。
+   */
+  const renderChrome = chromeVisible || splitPane;
 
   /**
    * 切换显示方式，并把它记成默认。
@@ -265,7 +311,11 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
    */
   const chooseView = useCallback(
     (next: ViewMode) => {
-      setViewMode(next);
+      if (props.onViewModeRequest !== undefined) {
+        props.onViewModeRequest(next);
+        return;
+      }
+      setInternalViewMode(next);
       /*
        * agent 指令文件**不写入** md 的默认偏好。
        *
@@ -275,11 +325,16 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
        */
       if (tab.kind !== 'global') store.setMdViewMode(next);
     },
-    [store, tab.kind],
+    [props, store, tab.kind],
   );
 
   /** 只有分栏时才需要同步滚动。 */
-  const sync = useScrollSync(isMarkdownTab(tab) && viewMode === 'split' && syncScroll, rememberScroll);
+  const sync = useScrollSync(isMarkdownTab(tab) && viewMode === 'split' && syncScroll, rememberEditorScroll);
+  const previewRef = sync.previewRef;
+  /** 正文已经可用（首次读取完成，或本来就有草稿）才恢复位置。 */
+  const contentReady = error === null && !loading && (loaded !== null || draft !== undefined);
+  /** 预览位置恢复的代次：用户主动滚动或切换后旧的一次异步恢复作废。 */
+  const restorePreviewSeq = useRef(0);
   /**
    * 叠加编辑框滚动时：① 平移着色层；② 交给同步钩子记录位置、并在
    * Markdown 分栏时把右侧渲染结果一起对齐。
@@ -316,6 +371,11 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
   const showEditor = !paintCode && sourceVisible;
   /** 是否显示渲染结果（Markdown 预览）。 */
   const showPreview = isMarkdownTab(tab) && viewMode !== 'edit';
+  /** 双栏时每个 Markdown 栏只能单视图（编辑或预览），不允许内部再分栏成四块。 */
+  const viewOptions =
+    props.paneSlot === undefined
+      ? VIEW_MODE_OPTIONS
+      : VIEW_MODE_OPTIONS.filter((option) => option.value !== 'split');
   /**
    * 编辑框此刻是否自动换行。
    *
@@ -408,7 +468,8 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
    * 挤不挤让用户自己判断，他随时可以收起。宽度只由 CSS 兜底（见
    * `.dsh-notes__outline` 的 flex 收缩规则）。
    */
-  const showOutline = hasOutline && store.getSnapshot().outlineOpen;
+  /** 大纲只属于聚焦栏的公共工具区；双栏非聚焦栏不渲染大纲列，避免挤占正文。 */
+  const showOutline = chromeVisible && hasOutline && store.getSnapshot().outlineOpen;
 
   /**
    * 把记住的滚动位置套到当前编辑框上，并让下面的着色层跟着对齐。
@@ -427,17 +488,84 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
     }
   }, []);
 
-  // 首次挂载：恢复上次的滚动位置（编辑器为主，恢复后同步钩子再对齐预览）。
+  /**
+   * 恢复编辑框的阅读位置。
+   *
+   * 不能在挂载瞬间就设 scrollTop：首次读文件时 textarea 先以空文本出现，
+   * 没有滚动范围，写进去的值会被浏览器钳回 0。必须等内容读取完成再恢复；
+   * 切换显示方式或开关代码染色会换掉编辑框元素，也要把位置补回去。
+   */
   useEffect(() => {
-    applyScroll(props.initialScroll);
-    // 只在挂载时恢复一次；恢复后同步钩子会在下一次滚动时接管对齐。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    if (!contentReady || !sourceVisible) return;
+    applyScroll(store.getSnapshot().readingPositions[tab.id]?.editorTop ?? 0);
+  }, [applyScroll, contentReady, paintCode, sourceVisible, store, tab.id]);
 
-  // 切换染色后（编辑框元素被替换）把位置补回去，避免跳回顶部。
+  /**
+   * 恢复预览区的阅读位置。
+   *
+   * 先用语义锚点（第几个内容块 + 块内比例）立即定位一次；目标上方若有尚未
+   * 渲染的 Mermaid 图，再等它们撑开真实高度后按最新布局重算一次。用户如果
+   * 在这期间用滚轮/触摸/按住滚动条自己滚了，就放弃后续的异步重算。
+   */
   useEffect(() => {
-    applyScroll(store.getSnapshot().scroll[tab.id] ?? 0);
-  }, [applyScroll, paintCode, store, tab.id]);
+    if (!contentReady || !showPreview) return undefined;
+    const container = previewRef.current;
+    if (container === null) return undefined;
+    const anchor = store.getSnapshot().readingPositions[tab.id]?.preview;
+    if (anchor === undefined || (anchor.top === 0 && anchor.block === 0 && anchor.ratio === 0)) {
+      return undefined;
+    }
+
+    const seq = (restorePreviewSeq.current += 1);
+    let cancelled = false;
+    const cancel = (): void => {
+      if (cancelled) return;
+      cancelled = true;
+      if (restorePreviewSeq.current === seq) restorePreviewSeq.current += 1;
+    };
+    // 只取消真实的用户滚动；程序化设置 scrollTop 产生的 scroll 事件不算。
+    container.addEventListener('wheel', cancel, { passive: true });
+    container.addEventListener('touchstart', cancel, { passive: true });
+    container.addEventListener('pointerdown', cancel, { passive: true });
+
+    const apply = (): void => {
+      if (cancelled || restorePreviewSeq.current !== seq) return;
+      const top = previewScrollForAnchor(container, anchor);
+      if (top !== null) container.scrollTop = top;
+    };
+    apply();
+    const target = previewAnchorTarget(container, anchor);
+    if (target !== null) {
+      void ensureMermaidBefore(target).then(() => {
+        if (cancelled || restorePreviewSeq.current !== seq) return;
+        requestAnimationFrame(() => {
+          if (!cancelled && restorePreviewSeq.current === seq) apply();
+        });
+      });
+    }
+
+    return () => {
+      cancelled = true;
+      if (restorePreviewSeq.current === seq) restorePreviewSeq.current += 1;
+      container.removeEventListener('wheel', cancel);
+      container.removeEventListener('touchstart', cancel);
+      container.removeEventListener('pointerdown', cancel);
+    };
+  }, [contentReady, previewRef, showPreview, store, tab.id]);
+
+  /**
+   * 预览区滚动：保持原有的分栏同步，同时记录语义锚点。
+   *
+   * 此前预览滚动没有写进记忆（旧代码只在编辑框滚动时记一个数字），
+   * 纯预览阅读切走再回来必然回到顶部。现在两个表面各记各的，互不覆盖。
+   */
+  const onPreviewScroll = useCallback(() => {
+    sync.onPreviewScroll();
+    const container = previewRef.current;
+    if (container === null) return;
+    const anchor = capturePreviewAnchor(container);
+    if (anchor !== undefined) store.setReadingPosition(tab.id, { preview: anchor });
+  }, [previewRef, store, sync, tab.id]);
 
   /**
    * 保存：把草稿写回磁盘。
@@ -616,23 +744,6 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
     }
   }, [pendingSelection, text, wrapOn]);
 
-  if (error !== null) {
-    return (
-      <div className="dsh-notes__empty">
-        <h3>打不开这个文件</h3>
-        <p>{error}</p>
-      </div>
-    );
-  }
-
-  if (loading) {
-    return (
-      <div className="dsh-notes__empty">
-        <p>载入中…</p>
-      </div>
-    );
-  }
-
   /**
    * 查找命中层：全部匹配浅色、当前那处深色 —— 与 Markdown 预览区的口径一致。
    *
@@ -666,8 +777,16 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
   return (
     // 包一层定位容器：查找条要相对「文档头正下方」绝对定位，
     // 而上层 .dsh-notes__right 的顶部还有 38px 的标签栏，直接相对它算容易算错。
-    <div className="dsh-notes__editorwrap">
-      <div className="dsh-notes__dochead">
+    <div
+      className={`dsh-notes__editorwrap${props.paneSlot === undefined ? '' : ` dsh-notes__editorwrap--pane-${String(props.paneSlot)}`}${props.paneFocused === true ? ' dsh-notes__editorwrap--focused' : ''}`}
+      onMouseDownCapture={
+        props.paneSlot === undefined || props.onFocusPane === undefined
+          ? undefined
+          : () => props.onFocusPane?.(props.paneSlot as 0 | 1)
+      }
+    >
+      {renderChrome && (
+      <div className={`dsh-notes__dochead${chromeVisible ? '' : ' dsh-notes__chrome--inactive'}`}>
         {/* 从技能列表打开的文件：最左边给一个明确的返回入口。 */}
         {props.backLabel !== undefined && props.onBack !== undefined && (
           <button
@@ -768,10 +887,10 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
 
         {/* 显示方式：仅 markdown 需要（txt 没有渲染概念）。固定在最右端。 */}
         {isMarkdownTab(tab) && (
-          <SegmentedControl
+          <SegmentedChoice
             id={`notes-view-${tab.id}`}
             value={viewMode}
-            options={VIEW_MODE_OPTIONS}
+            options={viewOptions}
             // 走 chooseView 而不是裸 setViewMode：切换的同时记住为默认，
             // 下次打开任何 md 都从这一种开始。
             onChange={chooseView}
@@ -780,10 +899,26 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
           />
         )}
       </div>
+      )}
 
       {/* 两个栏是否并存：源码栏（普通编辑框 或 染色叠加层）＋ 渲染栏。
           染色时 showEditor 为 false，但源码栏其实还在，不能据此判成单栏。 */}
       <div className={`dsh-notes__body${sourceVisible && showPreview ? '' : ' dsh-notes__body--single'}`}>
+        {error !== null ? (
+          <div className="dsh-notes__pane dsh-notes__pane--state">
+            <div className="dsh-notes__empty">
+              <h3>打不开这个文件</h3>
+              <p>{error}</p>
+            </div>
+          </div>
+        ) : loading ? (
+          <div className="dsh-notes__pane dsh-notes__pane--state">
+            <div className="dsh-notes__empty">
+              <p>载入中…</p>
+            </div>
+          </div>
+        ) : (
+        <>
         {/* 染色叠加：下面着色层 + 上面透明文字的编辑框。
             两层共用同一套排版，所以颜色和光标位置完全重合。 */}
         {paintCode && (
@@ -864,7 +999,7 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
         {/* 预览栏：Markdown 渲染。分栏时与编辑栏按比例同步滚动。 */}
         {showPreview && (
           <div className="dsh-notes__pane">
-            <div ref={sync.previewRef} className="dsh-notes__preview" onScroll={sync.onPreviewScroll}>
+            <div ref={sync.previewRef} className="dsh-notes__preview" onScroll={onPreviewScroll}>
               <MarkdownView text={text} labels={MARKDOWN_LABELS} variant="body" />
             </div>
           </div>
@@ -879,11 +1014,13 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
             onJump={outline.jumpTo}
           />
         )}
+        </>
+        )}
       </div>
 
       {/* 查找条：浮在阅读区右上角，不参与布局（父级 .dsh-notes__right 是定位基准）。
           键盘只在输入框内响应，关闭后不监听任何按键。 */}
-      {find.open && (
+      {chromeVisible && find.open && (
         <div className="dsh-notes__findbar" role="search">
           <input
             ref={find.inputRef}
@@ -918,19 +1055,16 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
         </div>
       )}
 
-      {/* 底部状态栏：正文字数等辅助信息。
-          不放文档头：那里已经被路径、保存状态和四五个按钮占满，再塞东西会把
-          按钮挤得来回动（按钮宽度本来就不固定），视觉上也太吵。 */}
-      <div className="dsh-notes__statusbar">
-        {/* 换行开关：紧挨着字数，都是「看正文时顺手调一下」的辅助项。
-            不放文档头：那里已经有保存、染色、显示方式，再挤一个会把按钮推得
-            来回动。只在有编辑框时可点 —— 纯阅读模式没有可换行的东西，
-            代码染色时折行会让行号与正文错位。 */}
+      {/* 底部状态栏：文档统计与换行快捷开关。
+          采用与文档头相同的官方小按钮规格：28px 高、12/18 字号；统计按钮做成
+          轻量的可点文字按钮，点击循环切换 字数 → 行数 → 字节数。 */}
+      {renderChrome && (
+      <div className={`dsh-notes__statusbar${chromeVisible ? '' : ' dsh-notes__chrome--inactive'}`}>
         <button
           type="button"
-          className={`dsh-notes__wrapbtn${wrapOn ? ' dsh-notes__wrapbtn--on' : ''}`}
+          className="dsh-notes__btn dsh-notes__statuswrap"
           disabled={paintCode || !showEditor}
-          aria-pressed={wrapOn}
+          aria-pressed={wordWrap}
           title={
             paintCode
               ? '代码染色时不支持自动换行（行号会与正文错位），先关掉染色'
@@ -941,8 +1075,7 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
                   : '自动换行：已关闭，长行靠横向滚动查看，点击开启'
           }
           onClick={() => {
-            const next = !wordWrap;
-            setWordWrap(next);
+            const next = !store.getSnapshot().wordWrap;
             store.setWordWrap(next);
             /*
              * 折行状态一变，同一个 scrollTop 对应的内容位置就变了（折行后
@@ -959,11 +1092,27 @@ export function EditorPane(props: EditorPaneProps): JSX.Element {
         >
           换行
         </button>
-        <span className="dsh-notes__statuscount" title="正文字数，不计空白与换行">
-          {charCount.toLocaleString()} 字
-        </span>
+        <button
+          type="button"
+          className="dsh-notes__statusstat"
+          data-metric={statusMetric}
+          aria-label={`文档统计：${STATUS_METRIC_LABELS[statusMetric]}，点击切换为${STATUS_METRIC_LABELS[nextStatusMetric(statusMetric)]}`}
+          title={
+            `字数 ${stats.chars.toLocaleString()}（不计空白）\n` +
+            `行数 ${stats.lines.toLocaleString()}（逻辑行，不受自动换行影响）\n` +
+            `字节数 ${stats.bytes.toLocaleString()}（UTF-8 原始字节，含空白与换行）\n` +
+            `点击切换为：${STATUS_METRIC_LABELS[nextStatusMetric(statusMetric)]}`
+          }
+          onClick={() => store.setStatusMetric(nextStatusMetric(statusMetric))}
+        >
+          {statusMetric === 'chars'
+            ? `${stats.chars.toLocaleString()} 字`
+            : statusMetric === 'lines'
+              ? `${stats.lines.toLocaleString()} 行`
+              : `${stats.bytes.toLocaleString()} 字节`}
+        </button>
       </div>
+      )}
     </div>
   );
 }
-

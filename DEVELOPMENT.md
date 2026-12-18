@@ -8,6 +8,11 @@
 
 ## 踩到并修复的问题
 
+> 注：下表涉及「插件页配置入口」的条目记录的是 0.2.x 的历史做法。0.3.0 起全部设置已
+> 统一到阅读器标签栏右侧齿轮的弹窗，客户端不再注册 `plugins.bundle.config` /
+> `plugins.row.config`，只需保留宿主 `ConfigSchema` 的 volatile 字段语义与 `/config` 路由。
+> 现行做法见文末「第一批阅读体验增强」。
+
 | 问题 | 影响 | 修复 |
 |---|---|---|
 | 打包脚本删掉了具名 import 却没生成绑定 | `useState` 等为 undefined，**面板完全渲染不出来** | 生成解构绑定；各模块包 IIFE 隔离作用域，避免同名符号冲突 |
@@ -118,7 +123,7 @@
 | 改**目录**名只改了顶层那条 | 目录里的文件路径全变了，但已打开的子文件还是旧路径 | 路径重映射要按**前缀**匹配，不能全等匹配：`from + '/'` 开头的子路径也要改。而且要同时覆盖置顶、草稿、**展开的目录集合** —— 漏了展开状态，目录改名后那棵子树在树上会「合起来」 |
 | 路径前缀**误伤**同级目录 | 改 `/root/d` 时 `/root/dd/x.md` 也被改了 | 前缀匹配必须带分隔符：`from + '/'`（Windows 再加 `from + '\\'`）。只比字符串开头会把 `d` 和 `dd` 当成一家的 |
 | 宿主侧多文件的相对导入**漏了 `.js`** | 产物能 `tsc` 通过、`node --check` 也过，但一 `import()` 就 `ERR_MODULE_NOT_FOUND: lib/globalInstructions` | `tsconfig` 的 `moduleResolution: Bundler` 会**原样保留**不带扩展名的相对导入，而 Node 的 ESM **必须**有扩展名。以前 `lib/index.js` 只 import node 内置与第三方包，所以这个坑一直没暴露；一旦拆出同包的第二个 `.ts` 文件就必然踩到。**规则：宿主侧（`src/*.ts`，会被 tsc 直接产物化）的相对导入一律写 `./x.js`。** 客户端 `src/client/**` 不受影响 —— 那些不是 tsc 产物化的 ESM，而是被 `build-client.mjs` 内联进同一个 factory，相对 import 会被整条剥掉 |
-| 手写 SVG 图标**比 DSH 自家的粗一圈** | 左侧栏「笔记」图标和旁边的「插件」「技能中心」摆在一起明显更黑更重 | 两层原因叠在一起：① **画法不同**——DSH 图标是「外框 `fill` 填成细线、内部细节 `stroke`」的混合画法，全描边在视觉上天然更重；② **线宽不同**——官方 `*Regular` 的 `strokeWidth` 是 **1**（`Medium` 才 1.3），手写版用了 1.5、选中态还加到 1.7。**结论：面板/入口图标直接用 `@deepseek-ai/dsh-client-ui-primitives` 里的 `Icon*Regular` 组件**，不要手写。顺带解决了「DSH 改图标风格后本插件像外人」的问题。面板内部的 13 个自绘图标则把基准线宽统一到 1，与相邻的官方 `FileTypeIcon` 对齐 |
+| 手写 SVG 图标**比 DSH 自家的粗一圈**，但也不能把宿主图标包当硬依赖 | 左侧栏「笔记」图标和旁边的「插件」「技能中心」摆在一起明显更黑更重；直接导入宿主图标后，DSH 升级改导出名又会让插件加载失败 | 采用「**视觉规格跟官方、运行时归自己**」：保留 Regular 的 16px 画布、固定 1px 描边与 fill/stroke 混合画法，把需要的图标静态复制到 `icons.tsx`，不直接导入宿主图标组件。手写小图标也统一到 1px 基准（缩放时加 `non-scaling-stroke`）。文件类型图标改为本地简化版，保留纸张折角轮廓和分类色，不再随机升级漂移 |
 | **`tab-size` 不继承**，换渲染器就丢 | 染色后 SQL 里 `SET is_init\t\t= 1,` 的空隙被撑成一大片，整段缩进与列对齐全垮；而同一份文件在编辑框里完全正常 | `tab-size`（以及 `font-family`/`font-size`/`line-height`/`white-space` 这类排版属性）**是元素自身属性，不会从兄弟元素继承**，浏览器默认 `tab-size: 8`。编辑框设了 2，新加的染色视图没设 → 同一个文件两种排版。**规则：凡是给同一份内容做第二种渲染器，必须逐项对齐排版属性**（等宽字体、字号、行高、`tab-size`、`white-space`），否则用户看到的就是「换了个模式，代码全乱了」。核对方式：把两个选择器的这几个属性拉出来逐行比对 |
 | **不能依赖主题提供颜色变量** | 染色只染出个别地方有颜色，关键字/字符串/数字/注释全是黑的；不报错、不崩溃，所以完全看不出原因 | shiki 不写死色值，它输出 `color: var(--shiki-token-keyword)` 这类**引用**，真值由 DSH 主题插件运行时注入。变量缺失时 CSS `var()` 解析失败，属性变成 unset 并**静默继承**当前文字色（正文黑）。**规则：引用别人的 CSS 变量时一律带兜底**，写成 `var(--外部, var(--自己的, inherit))`，自己那套只挂在自己的根类上 —— 既不覆盖全局变量（对 DSH 零副作用），又不会因为对方改版/缺失而失灵 |
 | 同一份内容做「叠加渲染」时，行号列必须放到盒子外面 | 行号单独占一列会把正文往右挤 50 多像素，开关染色时正文左右跳 | 想要「有行号」又「正文位置不变」，唯一办法是**把行号塞进本来就是空白的那段留白里**：整块左移一个列宽（负 margin），行号占住这块，正文起点落在原处。不要靠调内边距凑 —— 凑出来的位置在窄容器下必然又偏 |
@@ -129,7 +134,7 @@
 | 染色不该复用 `MarkdownText` | 想把 `.sql` 塞进 MarkdownText 复用渲染，结果 `#`、`|`、`*` 全被当 Markdown 语法，代码面目全非 | 「渲染成 HTML」和「按语法着色」是两个不同的目的地。`.sql`、`.java` 的内容不是 Markdown，只能自己取 token 按行铺。判断依据：这份内容**是什么格式**决定用哪个渲染器，而不是「反正都是显示文本」 |
 | **静态 import 会把「缺一个文件」放大成「整个插件起不来」** | 漏打 `lib/globalInstructions.js` 后，宿主入口静态 import 它直接 ERR_MODULE_NOT_FOUND，插件条目未激活；而插件页的「更新」按钮由本插件客户端半边注册，于是按钮一起消失 —— 用户被锁死，只能开终端救 | 静态 ESM 导入失败发生在模块体执行之前，**任何 try/catch 都来不及**。凡是「锦上添花」的能力（agent 指令编辑这类），入口一律**按需动态 import**，失败时只让那几条接口返回可读原因（见 `src/agentInstructions.ts`）。判断标准：这份能力缺失时，插件其余部分还该不该活？该活就不能静态导入。更要紧的是别让修复入口依赖被修的东西本身 —— 更新按钮曾经就在插件里，插件一挂就没救；0.1.24 因此把它整个删掉，升级改由 DSH 官方插件页负责 |
 | **手写 `files` 白名单必漏**：新增源文件后忘了加，发布包缺产物 | 0.1.15 新增 `src/globalInstructions.ts`，`files` 里没同步，于是之后每一版 npm 包都缺 `lib/globalInstructions.js`；`lib/index.js` 又 import 它，任何**全新安装**的机器一加载就 `ERR_MODULE_NOT_FOUND`，插件直接起不来 | 本地开发用 `link:`（把整个目录挂进 profile），文件永远都在，**这类 bug 在开发机上 100% 看不见**，只有真实安装才会踩。规则：① `files` 不要逐个列产物，按目录通配（`lib/*.js` 这类），新增顶层产物自动包含；② 发版前必须做**真实打包自检** —— 用 `npm pack --dry-run --json` 拿到真实文件清单，再核对入口里的每个相对导入都在清单内（见 `scripts/check-package.mjs`，挂在 `prepublishOnly` 上）。注意别用 `lib/**/*.js` 一把梭：tsc 会把客户端各模块也产出成 `lib/client/*.js`（26 个、440KB），而它们其实已被内联进 `lib/client.js`，打进包纯属浪费 |
-| 客户端 bundle **不能 require 任意 DSH 包** | 直接 `import { languageForPath } from '@deepseek-ai/dsh-util-code-language'` 会让 bundle 加载失败 | 客户端只能 require 宿主冻结清单里的平台模块（见 `PLATFORM_MODULES`）。需要某个能力时先看**平台模块有没有重导出** —— primitives 就把 `languageForPath` 重导出了（`export { ... } from '@deepseek-ai/dsh-util-code-language'`），走这条路不新增依赖。`build-client.mjs` 里有一道校验会拦住漏网的非平台模块 |
+| 客户端 bundle **不能 require 任意 DSH 包，也不能把宿主 Client 包当普通控件库** | 直接 `import { languageForPath } from '@deepseek-ai/dsh-util-code-language'` 会让 bundle 加载失败；直接导入 primitives 的控件/图标虽能运行，但违反当前宿主规范，升级改导出名会让整个插件加载失败 | 客户端只能 require 宿主冻结清单里的平台模块（见 `PLATFORM_MODULES`）；分段选择器、文件图标、工具栏图标等改为插件内实现。只有 Markdown / TeX / 高亮等「DSH 自身功能」经 `hostUi.ts` 的可选命名空间懒检测取用，`build-client.mjs` 对 primitives 使用 `__optionalRequire`，入口 apply 预检必需导出，缺失时安静停用。其他非平台模块仍由构建期校验拦住 |
 | `direction: rtl` 想让路径**左侧截断**，结果把路径弄反了 | `~/.agents/AGENTS.md` 显示成 `agents/AGENTS.md./~`；`/Users/x/notes/p` 显示成 `Users/x/notes/p/` | `rtl` 改的是**双向文本的基准方向**，不是「截断方向」。路径开头的 `/`、`~`、`.` 被当作中性字符，按 RTL 顺序重新排列，于是跑到末尾。中文与英文混排时更乱。**想让长路径保留末尾**，要么 `text-overflow: ellipsis` 正常截尾（多数场景够用），要么用 JS 把中间省略；不要用 `direction` 硬掰。本插件三处（文件夹名、文档头、agent 路径）都踩过，前两处从 0.1.0 就存在 |
 | 拿**主题色当背景**再配「它的反色」当前景 | 「刚添加」标签变成一块纯黑条，字完全看不见 | 两条假设都不成立：① 品牌色（dsw-alias-brand-primary）与它的 invert 变体在部分主题下**是同一个值**；② 品牌色本身可能是 dsw-alias-label-primary（**前景文字色**）——拿文字色当背景就是黑底黑字。**稳妥画法是学官方 badge**：`background: bg-layer-2` + `border: 1px solid <强调色>` + `color: <强调色>`。强调感交给整行底色，标签只负责说清事实。凡是「自定义实心色块」，都要在明暗两套主题下各看一眼 |
 | 改 CSS 注释时用了反引号 | `tsc` 直接报 `TS1005: ',' expected`，整份样式表语法错误 | 样式表是**模板字符串**，注释里的反引号会提前终止字符串。这条 0.1.13 就记过一次，这次又踩了。注释里提到变量名时一律直接写，不加反引号 |
@@ -315,13 +320,13 @@ Host 半边注册的路由能真实读写磁盘，因此：
     要声明成 `RefObject<T | null>`，否则传不进去。
   此外 React 19 移除的 API（`ReactDOM.render`、`findDOMNode`、字符串 ref、
   旧 context、函数组件上的 `defaultProps`/`propTypes`）一律不能用。
-- **客户端 bundle 只 `require` DSH 平台基线模块**（唯一的随包三方资源是 `vendor/mermaid.min.js`，
-  仅渲染 Mermaid 图表时懒加载，不经模块表、不联网）：客户端 bundle 实际只 `require` 三个平台基线模块
-  （`react`、`react/jsx-runtime`、`@deepseek-ai/dsh-client-ui-primitives`），
-  宿主侧只用 Node 内置模块。打包脚本维护一份平台模块白名单
-  （`react` / `react-dom` / `@deepseek-ai/cordis` / `dsh-client-store` /
-  `dsh-client-ui-primitives` / `dsh-client-ui-slots`），**表外的模块一律不能用**，
-  越界会在构建期直接报错。
+- **客户端 bundle 只 `require` React 基线与可选的 DSH Markdown 能力**（唯一的随包三方资源是
+  `vendor/mermaid.min.js`，仅渲染 Mermaid 图表时懒加载，不经模块表、不联网）。
+  `react` / `react/jsx-runtime` / `react-dom` 是硬基线；`@deepseek-ai/dsh-client-ui-primitives`
+  只用于 Markdown / TeX / 代码高亮，经 `__optionalRequire` 加载，模块缺失时拿到空对象，
+  入口在注册界面前自动停用。分段选择器、文件类型图标、工具栏图标等全部是插件内实现，
+  不再 require 宿主 UI 包。宿主侧只用 Node 内置模块。打包脚本另有平台白名单，
+  **表外模块一律不能用**，越界在构建期直接报错。
 - 所有槽位注册都包在 `ctx.slots.inject()` 里：**即使 DSH 未来删掉某个席位，
   插件也只是不显示，不会让启动失败。**
 - 客户端 `inject` 里**必须显式声明 `remote.session`**。DSH 把每个 Remote 命名空间
@@ -472,3 +477,210 @@ Host 半边注册的路由能真实读写磁盘，因此：
 - **实测**：见 `VERIFICATION.md` 的「文件名搜索」一节；真实界面在 `IdeaProjects` 根目录搜
   `README`，首屏 30/38，滚动几次后追加到 38 条并显示「已显示全部 38 个匹配」；搜「照护」
   返回 2 条且能点击打开正确的长文档。
+
+### 第一批阅读体验增强（0.3.0）
+
+这一批包含阅读位置、标签多行、底栏统计与统一设置；左右双栏阅读留到第二批，不在本批
+触发路径里。新增客户端模块都登记进了 `scripts/build-client.mjs` 的 `MODULES`。
+
+- **阅读位置的不同表面分开记**：`NotesState.readingPositions: Record<tabId, ReadingPosition>`
+  取代原来的单个数字 `scroll`。旧 localStorage 的 `scroll` 字段在读回时迁移为
+  `{ editorTop }`，不改存储键名（仍是 `dsh.notes.v1`）；关闭、批量关闭、新建转正、路径
+  重命名/移动都要同步搬走或清除这份位置。
+  - 编辑框：`editorTop` 是像素滚动值。`rememberEditorScroll` 由 `useScrollSync` 的编辑侧
+    滚动回调调用（普通编辑框和染色叠加层都走它）。
+  - 预览：`src/client/readingPosition.ts` 的 `capturePreviewAnchor` 取 Markdown 渲染根的直接
+    子元素，把第一个仍在视口内（底边越过视口顶）的内容块记为 `{ block, ratio, top }`。
+    恢复时 `previewScrollForAnchor` 按最新布局把块位置和高度乘回像素，`ratio` 让窗口宽窄
+    变化后仍落在段内相近位置；没有块时才退回原始像素。
+  - **恢复必须等内容就绪**：`contentReady = error === null && !loading && (loaded !== null || draft !== undefined)`。
+    首帧读文件时 textarea 还是空的、没有可滚动范围，提前写 scrollTop 会被浏览器钳回 0；
+    这是旧实现切换后回顶部的根因之一。预览也等 `loading` 结束、DOM 挂载后才执行。
+  - **图表布局稳定**：预览恢复先立即套一次锚点；若锚点所在块上方有未渲染的 Mermaid，
+    调用 `ensureMermaidBefore(target)`（此函数现在也包含目标自身是图表占位的情况）等
+    它们撑开，再隔一帧按最新布局重算一次。等待期间用户在容器上 wheel / touchstart /
+    pointerdown 就取消后续重算，不能把用户正在阅读的位置强行拽回去。
+  - 预览 `onScroll` 包装函数 `onPreviewScroll` 先调用 `useScrollSync` 原有的分栏同步，再做
+    `capturePreviewAnchor` 并 `store.setReadingPosition`；`setReadingPosition` 是静默更新
+    + 400ms 防抖落盘（不通知订阅者，避免每滚一像素重渲染整个面板）。写入只合并传入的
+    表面，编辑与预览位置不会互相覆盖。
+- **标签多行＝固定容量折叠，不是内部滚动**：`NotesState.tabMaxRows` 取值 1..5、默认 1，
+  由设置弹窗一次提交。第一版曾给换行容器设 `maxHeight + overflow-y:auto`，实际显示两行
+  但第三行仍能滚出来，用户看到后明确指出这不符合「2 行就是 2 行」——**不要恢复这个做法**。
+  现在 `src/client/tabGrid.ts` 的纯函数 `computeTabGrid` 根据实测可用宽度
+  `grid.clientWidth`、`TAB_MIN_WIDTH(104)`、`TAB_GAP(2)` 计算列数：
+  `columns = clamp(1, min(tabCount, floor((width+gap)/(min+gap))))`，容量 `capacity = columns × maxRows`。
+  `TabStrip` 只把 `props.tabs.slice(start, start+capacity)` 渲染进 `.dsh-notes__tabgrid`（CSS grid，
+  行高32、gap2，列宽 `minmax(0,190px)`，容器 `overflow:visible`，没有任何可滚动高度）。
+  标签自然宽度不再决定换行位置，因此不会出现某行少一项、又把下一项挤进第三行的情况。
+  - 激活项可见性：`start` 只有激活下标 ≥ 容量时才前移为 `activeIndex-capacity+1`（并封顶到
+    `tabCount-capacity`），把激活项放在可见窗口末尾；排在它前面的标签随即折叠。未激活的
+    折叠项全部从溢出菜单进入。选择菜单项时父层更新 activeId 重渲染，激活项自然出现，
+    不需要也不能靠滚动容器。折叠/恢复用 26 个真实标签（最大2行、可见24=12×2、隐藏2）验证。
+  - 不用 `ResizeObserver` 盯内容高度，只盯网格可用宽度（`useLayoutEffect` 首测、RO 重测）。
+    宽度变化需重算列数；`useEffect(listOpen&&!showOverflow)` 在溢出消失时收掉下拉，避免
+    悬空菜单。单行仍保留原来的横向滚动、`measureSingle` 与 `revealActive(scrollLeft)` 逻辑；
+    多行时这些函数直接不执行，没有任何 scrollTop 读写。
+  - 多行拖动重排只操作当前可见窗口：`dragRef.order` 是可见标签 ids，`windowStart` 记录
+    它对应完整列表的起点；落点仍用拖动开始前缓存的 `DragRect[]` 按行优先数格子，
+    避免 CSS order 回流让判定漂移。松手时把重排后的可见段贴回完整顺序同一段，再以
+    `merged.indexOf(draggedId)` 作为 `moveTab` 的摘除后插入下标；折叠项顺序不动。
+  - `tabGrid.js` 必须登记在 `TabStrip.js` 之前。`SettingsDialog` 的 SegmentedControl 值用
+    字符串 `'1'..'5'` 映射回数值。
+  - **溢出下拉的语义（调研后修正）**：第一版下拉把 `props.tabs` 全列出来，导致已经可见
+    的标签再出现一次，真正折叠的项反而埋在长列表里。调研到的成熟做法分两类：
+    JetBrains IDEA（设置里的 `Show tabs in → Multiple rows` 同属多行方案）右侧下拉叫
+    **Show Hidden Tabs**，明确只打开视口外的标签；Firefox 则是独立的 **List all tabs**
+    按钮（全部标签并带搜索）；Chrome/Safari 的「全部标签」也是独立的搜索/总览，不是
+    溢出箭头。因此这里给 `NotesState.tabOverflowMenu: 'hidden' | 'all'`（默认 hidden）并
+    在设置弹窗加「多行折叠菜单」SegmentedControl。多行时 `hiddenTabs = props.tabs.filter(id
+    不在 visibleTabs)`；`listsAllTabs = !multiRow || mode==='all'`；`menuTabs = listsAllTabs ?
+    props.tabs : hiddenTabs`。单行没有折叠，仍列全部。菜单顶部 `.dsh-notes__tablist-head`
+    显示 `隐藏的标签（N）` 或 `全部标签（N）`；按钮 title/aria-label 同步为
+    `显示被隐藏的标签（N 个）` 或 `显示全部标签（N 个）`。设置只保存在本地偏好，经
+    `setReadingPreferences` 一起保存；旧数据缺省回落 hidden，未知值也回落 hidden。
+- **底栏统计**：`src/client/textStats.ts` 是纯函数模块。字数 `countTextChars` 去除所有
+  Unicode 空白并对辅助平面字符按码点计；行数 `countTextLines` 是逻辑行（空文本 1 行，
+  LF/CRLF/CR 各算一次，末尾换行增加一个空行）；字节数 `countUtf8Bytes` 用复用
+  `TextEncoder` 编码当前文本取原始整数，不走 `Blob` 异步也不换算单位。
+  `store.statusMetric: 'chars' | 'lines' | 'bytes'` 默认 chars，点击底栏统计按钮按
+  `nextStatusMetric` 循环并立即落盘；设置弹窗也提供同一偏好的选择。统计基于当前 `text`
+  （含未保存草稿），不是磁盘旧文件。`EditorPane` 的 `wordWrap` 直接读 store 快照、不再
+  另存本地 state，否则设置弹窗保存后与底栏按钮不同步。
+- **底栏样式**：`min-height: 36px; padding: 4px 70px 4px 14px`。换行按钮改用官方小按钮类
+  `dsh-notes__btn` + `dsh-notes__statuswrap`（28px、radius 8、12/18 字，aria-pressed 驱动
+  中性选中态）；统计按钮 `.dsh-notes__statusstat` 是 28px 可点文字按钮、等宽数字，悬停
+  才浮出官方 hover 底。右侧 70px 留白是为 DSH 自己悬浮在窗口右下角的圆形指示器，之前
+  实拍发现它压到最右边的统计文字；同时 36px 高度避免 28px 按钮贴窗底被裁掉。
+- **统一设置弹窗**：`src/client/SettingsDialog.tsx` 取代并删除旧 `ConfigCard.tsx`。
+  `Dialogs.tsx` 的 `ModalShell` 现在导出并接受可选 `className`，设置弹窗只加
+  `dsh-notes__dialog--settings`（宽 min(560px,100%)），结构、焦点圈定、Esc、焦点归还全部
+  复用 `useModalLayer`。`client/index.tsx` 不再注册任何 `plugins.*.config` slot、不再注册
+  `notes.config` 字典；DSH 自己的启用开关与服务端 `ConfigSchema` 保留。
+  - 弹窗打开读 `api.getConfig()`；本地五项阅读偏好（`ReadingPreferences`）保存在
+    `NotesStore`，点保存时经 `setReadingPreferences` 一次提交并立即落盘。技能阅读、额外
+    技能目录、读写上限沿用 `api.saveConfig`（POST `/api/dsh-notes/config`），只提交发生
+    变化的字段；宿主仍逐字段校验并经 `configEditor.edit` 写回 profile。保存失败留在
+    弹窗里显示原文；保存成功才关闭并应用本地偏好。`hostDirty` 用归一化后的技能目录
+    数组比较，安装时原值不是整 MB 时不因为显示舍入而误报 dirty；大小输入框非法时
+    `onValidityChange` 让保存禁用，不改草稿。只读部署的技能/文件字段禁用并说明原因，
+    本地界面偏好仍可保存。
+  - 测试完记得把本次实测改动的偏好恢复默认：`tabMaxRows=1`、`statusMetric='chars'`，
+    技能阅读保持 `true`；`package-lock.json` 根版本此前滞后于 package.json，随 0.3.0 一并
+    对齐（依赖解析不变）。
+
+**第一批实测要点**（详见 `VERIFICATION.md`）：真实长文档预览在 6.1/6.4 两处切换标签
+回原段落（含上方已渲染图表高度），编辑态滚到 2.5 术语后切走再回仍在原处；真实 26 个标签、
+最大 2 行时只显示 24 个（12×2），另外 2 个折叠在下拉里，选中折叠项后窗口前移、仍是
+24 个可见；默认下拉仅 2 项隐藏标签，设置切「全部标签」后标题和列表变为 26 项，刷新
+保持，再恢复默认仅隐藏；底栏点击完成
+字数 → 行数 → 字节数 → 字数（长文档 34,646 字 / 1,273 逻辑行 / 75,834 原始 UTF-8 字节）；
+设置弹窗通过真实宿主路由把技能阅读关掉再恢复，重新打开读回的值一致。测试创建的
+README 标签和技能开关已清理/恢复。
+
+### 左右双栏并行阅读（0.3.0）
+
+- **状态模型**：`NotesState` 新增 `paneCount: 1|2`、`paneIds: [左, 右]`（可为 null，右栏空
+  允许）、`focusedPane: 0|1`。`activeTabId` 继续作为“聚焦栏文档”的兼容别名，同步等于
+  `paneIds[focusedPane]`（聚焦空栏时为 null）；所有旧调用方不需要重写。双栏同一 tab 最多
+  占一栏。旧本地数据没有这些字段时由 `activeTabId` 迁移成左栏单栏；`reviveState` 会去重、
+  丢弃不存在的 pane id。持久化后刷新可恢复双栏文档、焦点与模式。
+- **放置规则（`placementFor`）**：单栏直接把选中文档换到 pane0。双栏先查该 tab 是否已在
+  左/右栏（是则只切焦点）；否则若聚焦栏非空且另一栏为空，就把它填进空栏并聚焦它；
+  其余情况替换聚焦栏文档（旧文档仍在 `tabs` 里变成隐藏标签）。`openTab` 新文件也走同一
+  规则。`skills` / `external` 等没有阅读表面的 tab 激活时自动退回单栏，交给原组件处理。
+  - 用户流程：点分栏→当前文档左栏、右栏空提示、焦点仍在左；随后点未显示标签或从左侧
+    文件树打开文件（openFile→openTab）自动进右栏；再点已显示的标签聚焦对应栏。
+    点击非聚焦正文由 `EditorPane` 根上的 `onMouseDownCapture` 调 `focusPane(index)`。
+  - `swapPanes` 交换 paneIds 并翻转 focusedPane，使焦点跟随原文档；`moveTabToPane(id,pane)`
+    供右键菜单：在对面栏则互换（目标空则移过去），隐藏标签则替换目标栏。右键菜单
+    `buildTabMenu` 按 `paneIds` 给“移到左/右栏”或“在左/右栏打开”。
+  - **没有实现 tab 拖到栏位的指针拖拽**：拖拽排序继续只负责标签顺序；换栏由空栏自动
+    填入 + 右键指定 + `⇄` 按钮覆盖，用户此前允许拖动过复杂时用左右切换按钮。不要把本轮
+    验证写成“已实测拖拽换栏”。
+- **关闭/退出**：`closeTab` 关闭双栏里显示的任一文档时，另一显示文档（若还在）回到单栏
+  占满并聚焦；若另一栏本来为空则按关闭单栏的邻居规则取一个剩余 tab。关闭隐藏标签不
+  影响双栏。`closeMany` 同理：只有删到显示栏 id 才收拢；`preferId` 可指定幸存文档。
+  `closeSplit` 只收起布局，保留聚焦文档（空则另一栏）占满单栏，其他标签与草稿不动。
+- **共享公共栏的 DOM 结构**：`EditorPane` 新增 `viewModeOverride`、`onViewModeRequest`、
+  `showChrome`、`paneSlot`、`paneFocused`、`onFocusPane`。双栏时 NotesPanel 渲染两个
+  `EditorPane` 兄弟（key=tab.id，保留组件实例），CSS `.dsh-notes__splitreader` 是
+  `grid-template-columns: 1fr 1fr; grid-template-rows: auto minmax(0,1fr) auto`，两个
+  `.editorwrap` 设 `display: contents`，让子元素直接参与外层网格：聚焦栏渲染唯一的
+  `.dochead`（跨两列第1行）与 `.statusbar`（跨两列第3行）；两栏 `.body` 分占第2行左右列，
+  右边框/分隔线。聚焦栏显示公共栏、大纲、底栏与 findbar；非聚焦栏不渲染大纲/findbar，
+  但仍在网格里渲染文档头与底栏，并加 `dsh-notes__chrome--inactive`（`visibility:hidden`、
+  `pointer-events:none`），只用于在单侧为空且焦点切到空栏时撑住首尾两行的高度。这些隐藏
+  控件不绘制、不可聚焦、不进入无障碍树，所以视觉与辅助技术仍只看到聚焦栏的一份。
+  **不要让非聚焦栏直接卸载这两条公共栏**：`grid-template-rows` 的首尾 `auto` 行会塌成 0，
+  有文档一侧的 `.body` 会从第2行上下扩张，切换左右焦点时正文上下跳。聚焦栏
+  `.editorwrap--focused .body` 顶部内阴影为 state-business-primary 细线；另一栏正在
+  显示的标签在 TabStrip 有次级类 `dsh-notes__tab--shown`。
+  - **不要把 `error` / `loading` 再做成提前 return**：第一版双栏恢复时聚焦栏恰好是错误
+    页，提前 return 的 `.empty` 没有 dochead/body 网格位置，公共栏整块消失、两栏内容叠在
+    一起。现在两者放在 `.body` 的 `.pane--state` 内渲染，公共栏与高亮始终存在。
+  - 大纲：`showOutline = chromeVisible && hasOutline && outlineOpen`，所以只聚焦栏出现
+    一个 outline；切焦或互换后它跟随。
+- **双栏 Markdown 显示方式**：`viewOptions` 在 `paneSlot !== undefined` 时过滤掉 `split`，
+  公共 SegmentedChoice 只有编辑/预览。`NotesPanel` 的 `splitModes: Record<tabId,ViewMode>`
+  按文档记 mode，默认 md 用“默认偏好为 edit 才 edit，否则 preview”（双栏不继承全局 split），
+  global 默认 preview，txt/code `defaultViewMode` 得 edit。`requestSplitMode(next)`：
+  默认只写 `splitModes[activeTabId]`；`splitViewScope==='both'` 时遍历 paneIds，只对
+  kind 为 md/global 的标签写 next，txt/code 忽略。SettingsDialog 新增“双栏时编辑 / 预览
+  作用范围”SegmentedChoice（仅聚焦栏 / 两栏同步），存 `NotesState.splitViewScope` 并随
+  `setReadingPreferences` 保存。切换/互换不清模式；退出再进入未保留临时 mode 属已知简化。
+- **标签栏工具**：tabsend 顺序为 [溢出 ▾（有折叠时）] [＋新建] [⇄ 交换（split 时
+  出现在分栏按钮左侧，自绘 IconSwapPanes）] [分栏切换（本地
+  IconCompareSplit 16，官方几何的静态副本）] [设置]。分栏按钮 `aria-pressed` +
+  `dsh-notes__tab-tool--on` 中性选中底/细描边；
+  返回后工具数量增加会减少一点标签容量，由 `computeTabGrid` 实测宽度自动适应，不滚行。
+
+### 跨根恢复与草稿保全（0.3.0 同批修复）
+
+- `reviveState` 的旧实现 push tab 时未带 `tab.root`（尽管注释强调每个 tab 要知道自己的根）。
+  切过根后刷新/重启，旧根标签读取按当前根围栏 → 403 “path is outside the selected root”。
+  现在保存/恢复 `tab.root`；对已经丢过 root 的本地数据，按当前根与 `recentRoots` 的最长
+  路径前缀补回归属（只补落在已知根内的）。服务端围栏不放松。这解释了用户看到“很多标签
+  打不开/双栏恢复后一栏错误”的一部分问题。
+- **实测提醒**：本轮验证切换了大量真实标签并建过两个临时 markdown 验证关闭；结束时已
+  删除临时文件、关闭其 tab，恢复用户原有 `tabMaxRows=2`、`tabOverflowMenu=hidden`、
+  自动换行开、Markdown 默认分栏、底栏行数、`splitViewScope=focused`、大纲默认关；没有修改
+  用户正文/草稿。真实验证用 `demo.md` 与 `发版日志.md`，未保存 HTML 草稿所在标签需保留。
+
+### 宿主 UI 依赖收敛与自动停用（0.3.0 后补）
+
+这一轮按当前 DSH `0.3.0-rc.3` 的规范，把「插件控件不能硬依赖宿主 Client 包」要求落到代码：
+
+- **依赖面只剩 DSH 自身功能**：`SegmentedControl` 换成插件自己的
+  `SegmentedChoice.tsx`；`FileTypeIcon` 换成 `icons.tsx` 的 `FileGlyph`；分栏、设置、
+  交换、列表笔等图标改为本地 16px 静态副本；`index.tsx`、`TabStrip.tsx`、`EditorPane.tsx`、
+  `SettingsDialog.tsx`、`Sidebar.tsx`、`Panes.tsx`、`SkillTreePane.tsx` 不再导入 primitives。
+  现在全仓唯一运行时指向 `@deepseek-ai/dsh-client-ui-primitives` 的只有
+  `src/client/hostUi.ts` 的命名空间适配层，用于 `MarkdownText` / `MarkdownDelegateProvider` /
+  `FenceCodeBlock` / `FenceMathBlock`，以及可选的 `useCodeHighlighter` / `languageForPath`。
+  `package.json` 的 peerDependencies 也移除了 primitives；devDependencies 只服务于 TypeScript 编译。
+- **打包层安全加载**：`scripts/build-client.mjs` 把 primitives 归入 `OPTIONAL_MODULES`，
+  生成的 factory 用 `__optionalRequire` 包住 require，模块缺失或 require 抛错时返回空对象并
+  记录一条警告，不在模块求值时抛异常。其他平台模块仍直接 require，表外模块仍构建期报错。
+  注意：改 TS 后必须运行**会 emit 的** `npx tsc -p tsconfig.json` 再 `node scripts/build-client.mjs`；
+  只用 `tsc --noEmit` 会把上一次编译的旧 JS 再打进 bundle（本轮排查 `isComponent` 时踩过）。
+- **入口预检与自动停用**：`hostUi.ts` 的 `hasMarkdownRenderer()` 检查四个必需导出。注意
+  `MarkdownText` 是 `React.memo` 返回的**对象**，判断组件要接受 function 或 object，不能只判
+  `typeof === 'function'`（否则能力完整时也会被误判缺失，表现为「笔记」入口消失）。
+  `apply()` 在任何 `ctx.effect` / 槽位注册之前预检；缺任何一项就只写诊断日志后 return，不注册
+  「笔记」入口和主面板。旧版若没有代码高亮 hook / 扩展名表，`isCodeFile()` 返回 false，只隐藏
+  「染色」按钮，笔记其余功能仍可用。
+- **运行期错误边界**：`NotesErrorBoundary.tsx` 包住 `NotesPanel`；捕获渲染异常后 `queueMicrotask`
+  调用入口的 `disablePlugin()`，幂等释放 `sidebar.panellist` 与 `main` 两个注入释放器，异常和日志
+  失败都被吞掉，不再向宿主抛。事件处理器异常不经过 React 错误边界，网络/Remote 路径仍按既有
+  `try/catch` 给出可读提示。
+- **ARIA 修正**：`SegmentedChoice` 用 `role=radiogroup` + `role=radio` + `aria-checked`，
+  不再生成没有对应 panel 的 `aria-controls`；仍是 roving tabindex、方向键 / Home / End 切换，
+  视觉使用独立的 `.dsh-notes__segmentcontrol*` 样式（36px 轨道、28px 选项、同款指示块与焦点环）。
+- **设置弹窗对齐当前 DSH 设置页**：`SettingsDialog` 的分组字段包进 `.dsh-notes__settings-card`
+  （xl 圆角、`settings-card-fill`、0.5px 描边、左右 16px 内边距）；字段改为上下 16px、0.5px
+  `border-l2` 分隔，标题 14/22、说明 12/18 tertiary。原有表单状态、保存/取消逻辑不变。
+- **图标与提示**：工具栏的 `IconCompareSplit` / `IconSettings` / `IconSwapPanes` / `IconPlus`
+  均 16px，路径使用 `vectorEffect="non-scaling-stroke"` 固定 1px；`data-tip` 接上自绘气泡，
+  `focusin` 时也显示提示。切换分栏按钮的 `data-tip` 会变，但焦点不离开按钮，所以在 document
+  `click` 上收起旧气泡，避免留下「退出双栏阅读」旧文案。

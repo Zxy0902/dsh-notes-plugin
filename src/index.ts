@@ -56,15 +56,15 @@ export interface Config {
 /**
  * 插件配置的 schema。
  *
- * **必须导出**：DSH 的设置框架按 `entry.fiber.runtime.Config.toJSON()` 生成表单
- * （见 `dsh-settings` 的 `schema(entry)`），没有它插件页就只有一个「启用」开关，
- * 本插件的这些选项不会出现在界面上。
+ * **必须导出**：DSH loader 按 `entry.fiber.runtime.Config.toJSON()` 解析、校验本插件的
+ * 配置；运行中修改也必须走 volatile 字段，否则 `configEditor.edit` 会拒绝。
+ * 0.3.0 起界面统一由阅读器里的设置弹窗通过本插件自己的 `/config` 路由读写，
+ * 不再向 DSH 插件页注册重复表单；字段和默认值保持不变。
  */
 export const ConfigSchema = z.object({
-  // **必须 `.volatile()`**，这是 DSH 插件页出现「配置」入口的唯一条件：
-  // `dsh-settings` 的 `describe()` 用 `volatileForm(schema)` 过滤，一个 volatile
-  // 字段都没有时直接 `return undefined`，该行就不进配置表单目录，插件管理页的
-  // `configure.has(row)` 因此为假 —— 行标题是纯文本，没有可点的「配置」按钮。
+  // **必须 `.volatile()`**：这些值由设置弹窗经 `configEditor.edit` 写入，DSH 只允许改
+  // volatile 字段并后台更新运行中的 fiber；没有 volatile 字段时 `configEditor.edit`
+  // 的写入也会被拒绝。schema 字段名与默认值保持稳定，旧 profile 不需要迁移。
   //
   // 副作用是「改这一项不会重启插件」：`loader/entry.js` 的
   // `equalExceptVolatile()` 把 volatile 字段当作相等，只走 `_commitVolatile()`
@@ -1626,7 +1626,7 @@ export function makeRoutes(
   optional: {
     skills?: unknown;
     sessions?: unknown;
-    /** 配置写回通道（`ctx.configEditor`），用来把插件页的开关落进 profile。 */
+    /** 配置写回通道（`ctx.configEditor`），把设置弹窗提交的开关落进 profile。 */
     configEditor?: unknown;
     /** 可选服务读取器：传了就在每次用到时现取，避免 apply 时序把能力定死。 */
     resolveOptional?: (name: string) => unknown;
@@ -2108,12 +2108,12 @@ export function makeRoutes(
       },
     },
 
-    // ---- 读 / 写本插件的配置（插件页的「笔记设置」用）----
+    // ---- 读 / 写本插件的配置（阅读器内「笔记设置」弹窗用）----
     //
     // 为什么不走 DSH 的 settings 表单：那套要求插件在客户端持有 `configForms`
-    // 服务，并且依赖 `SettingsFormModel` 的内部约定；官方 `dsh-workbuddy-connect`
-    // 的做法更稳 —— 配置页自己画，值走插件自己的 HTTP 路由。我们本来就有
-    // 一套路由体系（含 loopback 围栏），复用它是改动最小、耦合最低的路。
+    // 服务，并且依赖 `SettingsFormModel` 的内部约定；设置弹窗自己画，值走插件
+    // 自己的 HTTP 路由。这些字段与原来的插件页配置页共用同一条路由和同一套
+    // volatile 写回语义，只是把界面搬到了读者触手可及的位置。
     {
       kind: 'exact',
       path: ROUTES.config,

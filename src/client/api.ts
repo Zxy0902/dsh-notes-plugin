@@ -12,6 +12,7 @@
 export const API = {
   list: 'api/dsh-notes/list',
   searchFiles: 'api/dsh-notes/search-files',
+  config: 'api/dsh-notes/config',
   read: 'api/dsh-notes/read',
   write: 'api/dsh-notes/write',
   create: 'api/dsh-notes/create',
@@ -96,6 +97,23 @@ export interface FileSearchPage {
   skippedDirs: number;
   /** 是否完整扫描了所有应扫描的目录。 */
   complete: boolean;
+}
+
+/** 宿主侧插件配置（技能阅读与文件大小上限）。 */
+export interface PluginConfigValues {
+  skillsReading: boolean;
+  skillRoots: string[];
+  maxReadBytes: number;
+  maxWriteBytes: number;
+}
+
+/** 读写插件配置的返回。 */
+export interface PluginConfigReply {
+  ok?: boolean;
+  values?: PluginConfigValues;
+  /** 当前部署是否支持写入；只读部署没有该字段或为 false。 */
+  writable?: boolean;
+  error?: string;
 }
 
 /** 技能目录里的一条：子目录或文件（字段与宿主 `SkillTreeNode` 对齐）。 */
@@ -227,6 +245,21 @@ export class NotesApi {
     return this.request(
       `${API.searchFiles}?root=${encodeURIComponent(root)}&q=${encodeURIComponent(query)}&offset=${String(offset)}&limit=${String(limit)}`,
     );
+  }
+
+  /** 读取插件配置（技能阅读、额外技能根目录、文件读写上限）。 */
+  getConfig(): Promise<PluginConfigReply> {
+    return this.request(API.config);
+  }
+
+  /**
+   * 写入插件配置；只提交发生变化的字段，宿主按字段校验。
+   *
+   * @param values - 要修改的配置项。
+   * @returns 宿主回写的当前完整配置。
+   */
+  saveConfig(values: Partial<PluginConfigValues>): Promise<PluginConfigReply> {
+    return this.request(API.config, { method: 'POST', body: { values } });
   }
 
   /** 读取一个文件。 */

@@ -24,6 +24,13 @@ const MODULES = [
   'lib/client/treeOps.js',
   'lib/client/useScrollSync.js',
   'lib/client/useElementWidth.js',
+  // 阅读位置：编辑用像素、预览用「内容块下标 + 块内比例」，EditorPane 依赖它。
+  'lib/client/readingPosition.js',
+  // 底栏统计（字数 / 行数 / UTF-8 字节数）纯函数，EditorPane 与之后的小组件共用。
+  'lib/client/textStats.js',
+  // DSH Markdown/高亮能力的可选适配层：导入它时只能拿命名空间并逐项探测；
+  // 打包时官方 UI 包会改成 __optionalRequire，模块缺失也不在加载期抛错。
+  'lib/client/hostUi.js',
   // Markdown 视图（带 Mermaid）：OutlinePane 的跳转要提前渲染图表、EditorPane 与
   // SkillPanes 要渲染正文，三方都引用它，所以必须排在使用者之前。
   'lib/client/MarkdownView.js',
@@ -39,6 +46,8 @@ const MODULES = [
   'lib/client/undo.js',
   // 模态层的焦点 / Esc 归属（Dialogs 引用）：漏登记同样是运行时未定义。
   'lib/client/useModalLayer.js',
+  // 渲染异常隔离：入口用它包住主面板，失败时自动释放插件自己的槽位。
+  'lib/client/NotesErrorBoundary.js',
   // 编辑栏的 Tab 缩进逻辑（纯函数，无 React 依赖）。
   'lib/client/indent.js',
   // 代码染色：判定逻辑（纯函数）在前，渲染组件在后。
@@ -48,6 +57,11 @@ const MODULES = [
   // Dialogs → TabStrip / Panes 都用它；EditorPane、Sidebar 相对独立；
   // 技能三件套（列表 / 正文 / 左侧树）互相不引用，但都被 NotesPanel 引用。
   'lib/client/Dialogs.js',
+  // 阅读器统一设置弹窗：复用 Dialogs 的 ModalShell，被 NotesPanel 引用。
+  'lib/client/SegmentedChoice.js',
+  'lib/client/SettingsDialog.js',
+  // 多行标签固定容量网格（纯计算）：TabStrip 引用，必须在前。
+  'lib/client/tabGrid.js',
   'lib/client/TabStrip.js',
   'lib/client/Panes.js',
   // 文档内查找（⌘F 替代入口）：被 EditorPane 引用，必须排在它前面。
@@ -61,21 +75,18 @@ const MODULES = [
   'lib/client/SkillPanes.js',
   'lib/client/SkillTreePane.js',
   'lib/client/NotesPanel.js',
-  // 插件页里的配置面板：不登记的话打包产物里没有它，
-  // 运行时 `__mod_ConfigCard is not defined`（与 UpdateAction 同一个坑）。
-  'lib/client/ConfigCard.js',
   'lib/client/index.js',
 ];
 
 /**
- * 平台基线模块：DSH 冻结模块表（PLATFORM_MODULES）里提供的，可以直接 require，
- * 也不需要写进 dsh.client.inject。
+ * 允许的平台模块：DSH 冻结模块表（PLATFORM_MODULES）里提供的模块。
  *
  * 依据：官方包（如 dsh-client-ui-sidebar-right、dsh-client-ui-sidebar-files）
  * 都直接 require 这些包，且没有把它们列进 dsh.client.inject —— 因为它们是
  * 「静态 UI 库」，属于基线的一部分。只有非基线的动态包才需要 inject 声明。
- *
- * 除了这些，任何第三方 npm 库都不能 require，否则 bundle 加载会失败。
+ * 但当前 UI 规范要求插件自己的控件本地实现；`@deepseek-ai/dsh-client-ui-primitives`
+ * 仅保留为可选 Markdown/高亮能力，走下面的 OPTIONAL_MODULES 安全加载。
+ * 除这些基线模块外，任何第三方 npm 库都不能 require，否则 bundle 加载会失败。
  */
 const PLATFORM_MODULES = new Set([
   'react',
@@ -86,6 +97,15 @@ const PLATFORM_MODULES = new Set([
   '@deepseek-ai/dsh-client-ui-primitives',
   '@deepseek-ai/dsh-client-ui-slots',
 ]);
+
+/**
+ * 可选宿主能力：官方 UI 包里的 Markdown/高亮实现。
+ *
+ * 这些属于「DSH 自身功能」，允许依赖，但绝不能因升级缺导出而让 bundle 在
+ * factory 求值时直接抛错。下面的 require 会走 __optionalRequire：拿不到时
+ * 返回空对象，入口 apply 检查能力后在注册任何界面前安静停用本插件。
+ */
+const OPTIONAL_MODULES = new Set(['@deepseek-ai/dsh-client-ui-primitives']);
 
 /**
  * 平台模块 → factory 内局部变量名。
@@ -378,7 +398,11 @@ const externalModules = [...allRequired].filter(
 
 const requires = externalModules
   .sort()
-  .map((spec) => `\t\tvar ${mangleModuleId(spec)} = require(${JSON.stringify(spec)});`)
+  .map((spec) =>
+    OPTIONAL_MODULES.has(spec)
+      ? `\t\tvar ${mangleModuleId(spec)} = __optionalRequire(${JSON.stringify(spec)});`
+      : `\t\tvar ${mangleModuleId(spec)} = require(${JSON.stringify(spec)});`,
+  )
   .join('\n');
 
 // 导出：把真正对外的名字挂到 module.exports 上。
@@ -395,7 +419,8 @@ const bundle = `/**
  * dsh-client-ui-notes — 客户端(浏览器)半边构建产物。
  *
  * 由 scripts/build-client.mjs 生成，请勿手改。
- * 零三方运行时依赖：只使用 DSH 冻结模块表里的平台基线模块。
+ * 插件控件零三方运行时依赖；仅 Markdown/高亮依赖 DSH 的 UI 能力，并通过
+ * __optionalRequire + 能力预检自动停用，不因宿主升级缺导出而拖垮 DSH。
  */
 window.__ModuleLoader__.load({
 \tid: "dsh-client-ui-notes",
@@ -403,6 +428,15 @@ window.__ModuleLoader__.load({
 \t\tvar module = { exports: {} };
 \t\tvar exports = module.exports;
 \t\tObject.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
+${OPTIONAL_MODULES.size > 0 ? `\t\tfunction __optionalRequire(id) {
+\t\t\ttry {
+\t\t\t\tvar loaded = require(id);
+\t\t\t\treturn loaded !== null && (typeof loaded === "object" || typeof loaded === "function") ? loaded : {};
+\t\t\t} catch (error) {
+\t\t\t\ttry { console.warn("[notes] 可选的 DSH UI 能力不可用，笔记插件将自动停用：" + id, error); } catch (_) {}
+\t\t\t\treturn {};
+\t\t\t}
+\t\t}` : ''}
 ${requires}
 
 ${parts.join('\n\n')}

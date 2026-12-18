@@ -9,28 +9,20 @@
  * 注册全部走 ctx.slots.inject(...)：只有宿主真的声明了该席位，回调才执行。
  * 所以即使 DSH 未来删掉某个席位，插件也只是不显示，不会让启动失败。
  */
-import { IconListPenOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives';
 import { NotesApi } from './api';
-import { NotesPanel } from './NotesPanel';
+import { NotesPanel, type NotesPanelProps } from './NotesPanel';
 import { NotesStore } from './store';
 import { injectStyles } from './styles';
-import {
-  NS as CONFIG_NS,
-  NotesConfigCard,
-  type NotesConfigProps as ConfigCardProps,
-  en as configEn,
-  zh as configZh,
-} from './ConfigCard';
+import { IconListPen } from './icons';
+import { hasMarkdownRenderer, missingMarkdownExports } from './hostUi';
+import { NotesErrorBoundary } from './NotesErrorBoundary';
 import type { JSX } from 'react';
 
 /** 面板 id：同时作为 sidebar.panellist 的 id 与 main 的 key，两者必须一致。 */
 const PANEL_ID = 'notes';
 
-/** 本插件在 profile 里的包名（配置页的 key 用它拼）。 */
+/** 本插件在 profile 里的包名（核对安装记录时用）。 */
 const PACKAGE_NAME = 'dsh-client-ui-notes';
-
-/** 本插件在 cordis.patch.yml 里的行 id（配置页的 key 用它拼）。 */
-const ROW_ID = 'ui-notes';
 
 /** 笔记按钮在左侧栏的排序（排在靠前位置）。 */
 const PANEL_ORDER = 30;
@@ -81,26 +73,14 @@ const en = {
 /**
  * 左侧栏的笔记图标。
  *
- * 【为什么直接用 primitives 的图标，而不是手写 SVG】手写过一版
- * `stroke="currentColor"` + `strokeWidth: 1.5/1.7` 的图标，和 DSH 自己的图标
- * 摆在一排里**明显更粗更黑**。原因有两层：
+ * 使用本地保存的官方 list-pen 轮廓（固定 1px 描边 + 16px 画布），外观与
+ * DSH 的 Regular 图标一致；不再从宿主 Client 包导入，避免升级时图标导出
+ * 改名拖着整个插件坏死。选中态仍由背景高亮表达，不加粗。
  *
- * 1. **画法不同**：DSH 的图标是「外框用 `fill` 填成细线、内部细节用 `stroke`」
- *    的混合画法，描边式在视觉上天然更重；
- * 2. **线宽不同**：官方 `*Regular` 的 `strokeWidth` 是 **1**（`Medium` 才有 1.3），
- *    而手写那版用了 1.5，选中态还加到 1.7。
- *
- * 用官方组件之后，线宽、画法、`viewBox` 全都跟随 DSH，**顺便还解决了
- * 「DSH 改图标风格后本插件看起来像外人」的问题** —— 换图标是 DSH 那边的事，
- * 这里不用跟着改。
- *
- * 选中态不再加粗：DSH 自己的图标也不这么做（选中靠背景高亮表达，
- * 加粗会让图标比邻居突兀）。
- *
- * @param props - 宿主给的面板图标属性（尺寸 + 是否选中）。
+ * @param props - 宿主给的面板图标属性（尺寸 + 是否选中；选中态本图标不另加粗）。
  */
 function NotesIcon({ size }: { size: number; active: boolean }): JSX.Element {
-  return <IconListPenOutlineRegular size={size} />;
+  return <IconListPen size={size} />;
 }
 
 // ---------------------------------------------------------------------------
@@ -257,17 +237,26 @@ interface ClientContext {
  * @param ctx - 客户端根上下文。
  */
 export function apply(ctx: ClientContext): void {
+  /*
+   * Markdown / TeX / 代码块是 DSH 自身提供的功能，不是插件小控件。
+   * 升级后这些导出一旦缺失，模块层只拿到空对象（打包脚本用 __optionalRequire），
+   * 这里在注册任何入口之前拦下：插件自动停用，DSH 主界面不受影响。
+   */
+  if (!hasMarkdownRenderer()) {
+    try {
+      console.warn(
+        `[notes] 当前 DSH 版本的 Markdown 渲染能力不兼容，笔记插件已自动停用（不影响 DSH 其他功能）。缺少：${missingMarkdownExports().join(', ')}`,
+      );
+    } catch {
+      // 诊断日志失败也不能影响宿主。
+    }
+    return;
+  }
+
   // 1) 文案
   ctx.effect(() => {
     try {
-      // 配置面板的字典用独立的命名空间（`notes.config`），与主面板的 `notes` 分开：
-    // 两者的键都叫 description 之类，合在一起会互相覆盖。
-    const main = ctx.locale?.register(NS, { zh, en }) ?? (() => {});
-    const config = ctx.locale?.register(CONFIG_NS, { zh: configZh, en: configEn }) ?? (() => {});
-    return () => {
-      main();
-      config();
-    };
+      return ctx.locale?.register(NS, { zh, en }) ?? (() => {});
     } catch {
       // 语言服务不可用不影响功能。
       return () => {};
@@ -664,10 +653,56 @@ export function apply(ctx: ClientContext): void {
     };
   }, 'notes: cleanup on uninstall');
 
+  /*
+   * 槽位释放器与自动停用。
+   *
+   * 宿主升级后如果依赖的渲染接口形状变了，React 错误边界会捕获渲染异常；
+   * 随后这里主动释放自己注册的「笔记」入口与主面板，避免留下一个永远报错的
+   * 半死界面，也避免异常冒到 DSH 的槽位出口。
+   */
+  let disposeSidebar: (() => void) | null = null;
+  let disposeMain: (() => void) | null = null;
+  let autoDisabled = false;
+
+  const disablePlugin = (error?: unknown): void => {
+    if (autoDisabled) return;
+    autoDisabled = true;
+    try {
+      console.warn(
+        '[notes] 笔记插件与当前 DSH 版本不兼容，已自动停用；DSH 其他功能不受影响。',
+        error ?? '',
+      );
+    } catch {
+      // 忽略日志失败，继续做释放。
+    }
+    const releases = [disposeMain, disposeSidebar];
+    disposeMain = null;
+    disposeSidebar = null;
+    for (const release of releases) {
+      try {
+        release?.();
+      } catch {
+        // 单个释放器失败不能阻断另一个；异常也绝不向宿主抛。
+      }
+    }
+  };
+
+  /**
+   * 主面板槽位组件：把笔记面板包在自己的错误边界里。
+   * 只有笔记面板自己的渲染路径在边界内，不影响 DSH 其余界面。
+   */
+  function SafeNotesPanel(props: NotesPanelProps): JSX.Element {
+    return (
+      <NotesErrorBoundary onFailure={disablePlugin}>
+        <NotesPanel {...props} />
+      </NotesErrorBoundary>
+    );
+  }
+
   // 4) 左侧栏按钮
-  ctx.effect(
-    () =>
-      ctx.slots.inject('sidebar.panellist', () =>
+  ctx.effect(() => {
+    try {
+      const off = ctx.slots.inject('sidebar.panellist', () =>
         ctx.slots.register(
           {
             name: 'sidebar.panellist',
@@ -677,14 +712,26 @@ export function apply(ctx: ClientContext): void {
           },
           NotesIcon,
         ),
-      ),
-    'notes: sidebar entry',
-  );
+      );
+      let released = false;
+      const release = (): void => {
+        if (released) return;
+        released = true;
+        if (disposeSidebar === release) disposeSidebar = null;
+        off();
+      };
+      disposeSidebar = release;
+      return release;
+    } catch (error) {
+      console.warn('[notes] 注册左侧栏入口失败，已跳过该入口。', error);
+      return () => {};
+    }
+  }, 'notes: sidebar entry');
 
   // 5) 中间主面板
-  ctx.effect(
-    () =>
-      ctx.slots.inject('main', () =>
+  ctx.effect(() => {
+    try {
+      const off = ctx.slots.inject('main', () =>
         ctx.slots.register(
           {
             name: 'main',
@@ -709,78 +756,23 @@ export function apply(ctx: ClientContext): void {
               },
             }),
           },
-          NotesPanel,
-        ),
-      ),
-    'notes: main panel',
-  );
-
-  /**
-   * 5.5) 插件页里的**配置面板**。
-   *
-   * 挂的是 `plugins.bundle.config`，**key 就是包名**（不是 `<包名>#<行id>`）。
-   * 这是 DSH 0.1.6+ 的包级配置入口：插件管理页在包详情里直接渲染它，
-   * 判定条件是 `configured = ledger.bundles.has(pkg.name)`，不需要点进某一行。
-   *
-   * 参照官方 `dsh-workbuddy-connect`（`lib/client.js` 的
-   * `plugins.bundle.config page` 那段）——它也是这么挂的，而且**不使用**
-   * `configForms` / `SettingsFormModel`：页面自己画，值走插件自己的 HTTP 路由。
-   * 这正是本插件要的形状：配置页只依赖我们自己的 `api/dsh-notes/config`，
-   * DSH 内部表单机制怎么改都影响不到它。
-   *
-   * 同时也挂一份 `plugins.row.config`：老一点的宿主只认行级入口，
-   * 两个都注册，哪边存在就在哪边显示，互不影响。
-   */
-  ctx.effect(() => {
-    const bundleKey = PACKAGE_NAME;
-    const rowKey = `${PACKAGE_NAME}#${ROW_ID}`;
-
-    /** 语言读取器：拿不到就退回 key 本身，界面上至少有字。 */
-    const translator = (key: string): string => {
-      try {
-        return ctx.locale?.bind?.(CONFIG_NS)?.(key) ?? key;
-      } catch {
-        return key;
-      }
-    };
-
-    /** 包级入口（0.1.6+）。 */
-    const bundle = (): (() => void) =>
-      ctx.slots.inject('plugins.bundle.config', () =>
-        ctx.slots.register(
-          {
-            name: 'plugins.bundle.config',
-            key: bundleKey,
-            order: 10,
-            label: '笔记设置',
-            locale: CONFIG_NS,
-            inject: (): Partial<ConfigCardProps> => ({ t: translator }),
-          },
-          NotesConfigCard,
+          SafeNotesPanel,
         ),
       );
-
-    /** 行级入口（老宿主）。 */
-    const row = (): (() => void) =>
-      ctx.slots.inject('plugins.row.config', () =>
-        ctx.slots.register(
-          {
-            name: 'plugins.row.config',
-            key: rowKey,
-            order: 10,
-            label: '笔记设置',
-            locale: CONFIG_NS,
-            inject: (): Partial<ConfigCardProps> => ({ t: translator }),
-          },
-          NotesConfigCard,
-        ),
-      );
-
-    const disposers = [bundle(), row()];
-    return () => {
-      for (const dispose of disposers) dispose();
-    };
-  }, 'notes: config page');
+      let released = false;
+      const release = (): void => {
+        if (released) return;
+        released = true;
+        if (disposeMain === release) disposeMain = null;
+        off();
+      };
+      disposeMain = release;
+      return release;
+    } catch (error) {
+      console.warn('[notes] 注册笔记主面板失败，已跳过该界面。', error);
+      return () => {};
+    }
+  }, 'notes: main panel');
 
 }
 
